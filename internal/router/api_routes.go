@@ -403,7 +403,6 @@ func registerAppRoutes(g *gin.RouterGroup, c *Controllers) {
 	apps := g.Group("/apps")
 	{
 		apps.GET("", c.App.GetApps)
-		apps.GET("/store", c.App.GetMarketplace)
 		apps.GET("/updates", c.App.GetAppUpdates)
 		apps.GET("/:id", c.App.GetApp)
 		apps.POST("/apply", middleware.DemoGuard("演示模式下禁止安装或部署应用"), c.App.ApplyApp)

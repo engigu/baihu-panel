@@ -128,7 +128,6 @@ func registerOpenAPIAppRoutes(g *gin.RouterGroup, c *Controllers) {
 	apps := g.Group("/apps")
 	{
 		apps.GET("", c.App.GetApps)
-		apps.GET("/store", c.App.GetMarketplace)
 		apps.GET("/updates", c.App.GetAppUpdates)
 		apps.GET("/:id", c.App.GetApp)
 		apps.POST("/apply", c.App.ApplyApp)

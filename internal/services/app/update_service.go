@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"gopkg.in/yaml.v3"
 
 	"github.com/engigu/baihu-panel/internal/constant"
 	"github.com/engigu/baihu-panel/internal/database"
 	"github.com/engigu/baihu-panel/internal/models"
+	"github.com/engigu/baihu-panel/internal/utils"
 )
 
 // ==========================================================================
@@ -71,51 +71,43 @@ func ReleaseAppLock(fl *flock.Flock) {
 	}
 }
 
-// --------------------------------------------------------------------------
-// 市场索引 TTL 缓存：检测 API 高频调用，避免每次请求都远程拉取
-// --------------------------------------------------------------------------
-
-var marketCache struct {
-	mu       sync.Mutex
-	data     *MarketplaceResult
-	expireAt time.Time
-}
-
-const marketCacheTTL = 5 * time.Minute
-
-// marketDegradeBackoff 拉取失败降级复用旧缓存时的短退避时长,避免更新源宕机期间每次检测都打满网络超时
-const marketDegradeBackoff = 30 * time.Second
-
 // maxURLProbeConcurrency URL 源并发探测的并发上限
 const maxURLProbeConcurrency = 4
 
-// FetchMarketplaceCached 带缓存的市场索引拉取；force 为 true 时旁路缓存
-func (s *AppService) FetchMarketplaceCached(force bool) (*MarketplaceResult, error) {
-	marketCache.mu.Lock()
-	defer marketCache.mu.Unlock()
+// ErrNoUpdateSource 应用无自动更新源（本地导入或无有效 URL）
+var ErrNoUpdateSource = errors.New("该应用无自动更新源")
 
-	if !force && marketCache.data != nil && time.Now().Before(marketCache.expireAt) {
-		return marketCache.data, nil
+// fetchRemoteManifestForApp 根据已保存的 manifest_path（HTTP URL 或历史 marketplace:<id>）拉取最新清单
+func fetchRemoteManifestForApp(manifestPath, manifestID string) (*AppManifest, []byte, string, error) {
+	path := strings.TrimSpace(manifestPath)
+	if isHTTPURL(path) {
+		m, raw, err := ParseManifestFromURL(path, "")
+		return m, raw, "url", err
 	}
 
-	data, err := s.FetchMarketplace()
-	// 网络不可达时 FetchMarketplace 返回 Source="none" 的空索引而非错误，同样视为拉取失败，
-	// 避免空索引被当正常结果缓存 5 分钟，期间把市场应用误报为「无更新源」
-	if err == nil && data.Source == "none" && len(data.Apps) == 0 {
-		err = fmt.Errorf("应用市场索引拉取失败（更新源不可达）")
-	}
-	if err != nil {
-		// 拉取失败时若存在旧缓存则降级复用，保证检测接口可用性;顺延短退避避免持续打满超时
-		if marketCache.data != nil {
-			marketCache.expireAt = time.Now().Add(marketDegradeBackoff)
-			return marketCache.data, nil
+	if strings.HasPrefix(path, "marketplace:") {
+		id := strings.TrimSpace(strings.TrimPrefix(path, "marketplace:"))
+		if id == "" {
+			id = strings.TrimSpace(manifestID)
 		}
-		return nil, err
+		if id != "" {
+			candidates := utils.GetAppStoreAppYAMLCandidates(id)
+			body, _, err := utils.FetchWithFallback(candidates, 8*time.Second)
+			if err != nil {
+				return nil, nil, "marketplace", err
+			}
+			if processed, pErr := PreprocessYAMLTemplate(body); pErr == nil {
+				body = processed
+			}
+			m, err := ParseManifestFromYAML(body)
+			if err != nil {
+				return nil, nil, "marketplace", err
+			}
+			return m, body, "marketplace", nil
+		}
 	}
 
-	marketCache.data = data
-	marketCache.expireAt = time.Now().Add(marketCacheTTL)
-	return data, nil
+	return nil, nil, "manual", ErrNoUpdateSource
 }
 
 // --------------------------------------------------------------------------
@@ -202,30 +194,20 @@ func (e *AppUpdateConflictError) Error() string {
 // ErrAppUpToDate 已是最新版本
 var ErrAppUpToDate = errors.New("已是最新版本，无需更新")
 
-// CheckUpdates 全量检测已装应用与更新源（市场索引 / URL）的版本与清单差异
+// CheckUpdates 全量检测已装应用与更新源（URL / 历史市场源）的版本与清单差异
 func (s *AppService) CheckUpdates() ([]AppUpdateInfo, error) {
 	apps, err := s.ListApps()
 	if err != nil {
 		return nil, err
 	}
 
-	market, _ := s.FetchMarketplaceCached(false)
-	marketMap := make(map[string]map[string]interface{})
-	if market != nil {
-		for _, am := range market.Apps {
-			if id, _ := am["id"].(string); strings.TrimSpace(id) != "" {
-				marketMap[strings.ToLower(strings.TrimSpace(id))] = am
-			}
-		}
-	}
-
 	infos := make([]AppUpdateInfo, 0, len(apps))
-	type urlJob struct {
-		idx      int
-		url      string
-		expectID string
+	type probeJob struct {
+		idx          int
+		manifestPath string
+		expectID     string
 	}
-	var urlJobs []urlJob
+	var probeJobs []probeJob
 	fetchedNew := make(map[int]*AppManifest)
 
 	for i := range apps {
@@ -239,16 +221,12 @@ func (s *AppService) CheckUpdates() ([]AppUpdateInfo, error) {
 		}
 
 		switch {
-		case dto.ManifestID != "" && marketMap[strings.ToLower(dto.ManifestID)] != nil:
-			info.UpdateSource = "marketplace"
-			info.LatestVersion, _ = marketMap[strings.ToLower(dto.ManifestID)]["version"].(string)
 		case isHTTPURL(dto.ManifestPath):
 			info.UpdateSource = "url"
-			urlJobs = append(urlJobs, urlJob{idx: i, url: dto.ManifestPath, expectID: dto.ManifestID})
-		case dto.ManifestID != "" && market == nil:
-			// 市场索引拉取失败且无旧缓存可降级：标记检测失败，而非误报「无更新源」
+			probeJobs = append(probeJobs, probeJob{idx: i, manifestPath: dto.ManifestPath, expectID: dto.ManifestID})
+		case strings.HasPrefix(strings.TrimSpace(dto.ManifestPath), "marketplace:"):
 			info.UpdateSource = "marketplace"
-			info.Reason = "fetch_failed"
+			probeJobs = append(probeJobs, probeJob{idx: i, manifestPath: dto.ManifestPath, expectID: dto.ManifestID})
 		default:
 			info.UpdateSource = "manual"
 			info.Reason = "no_source"
@@ -256,36 +234,35 @@ func (s *AppService) CheckUpdates() ([]AppUpdateInfo, error) {
 		infos = append(infos, info)
 	}
 
-	// URL 源并发拉取最新清单（仅读取版本号，不落库）,限制并发数避免应用较多时瞬时打满连接
-	if len(urlJobs) > 0 {
+	// 并发拉取远程最新清单（仅读取版本号与结构，不落库），限制并发数避免瞬时打满连接
+	if len(probeJobs) > 0 {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		sem := make(chan struct{}, maxURLProbeConcurrency)
-		for _, job := range urlJobs {
+		for _, job := range probeJobs {
 			wg.Add(1)
-			go func(j urlJob) {
+			go func(j probeJob) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				m, _, mErr := ParseManifestFromURL(j.url, "")
+				m, _, _, mErr := fetchRemoteManifestForApp(j.manifestPath, j.expectID)
 				if mErr != nil {
 					// 实时拉取失败时降级复用旧缓存（若有），避免源站瞬时抖动误报「检测失败」
-					if cm, ok := getCachedURLManifest(j.url); ok {
+					if cm, ok := getCachedURLManifest(j.manifestPath); ok {
 						m = cm
 					}
 				}
 				if m == nil {
 					return
 				}
-				// URL 源必须校验远程清单 id 与已装应用一致：URL 内容可能已被替换为其他应用，
-				// 不校验会把别人的清单误报为本应用的新版本，一键更新将原地覆盖出另一个应用
+				// 校验远程清单 id 与已装应用一致：防止链接内容被替换为其他应用
 				if j.expectID != "" && m.ID != "" && !strings.EqualFold(strings.TrimSpace(m.ID), strings.TrimSpace(j.expectID)) {
 					mu.Lock()
 					infos[j.idx].Reason = "source_mismatch"
 					mu.Unlock()
 					return
 				}
-				cacheURLManifest(j.url, m)
+				cacheURLManifest(j.manifestPath, m)
 				mu.Lock()
 				fetchedNew[j.idx] = m
 				mu.Unlock()
@@ -293,7 +270,7 @@ func (s *AppService) CheckUpdates() ([]AppUpdateInfo, error) {
 		}
 		wg.Wait()
 
-		for _, job := range urlJobs {
+		for _, job := range probeJobs {
 			if m := fetchedNew[job.idx]; m != nil {
 				infos[job.idx].LatestVersion = m.Version
 			} else if infos[job.idx].Reason == "" {
@@ -319,18 +296,7 @@ func (s *AppService) CheckUpdates() ([]AppUpdateInfo, error) {
 		}
 
 		// 版本号相同但清单结构有差异 → “应用定义有更新”（降级提示）
-		var newManifest *AppManifest
-		if info.UpdateSource == "marketplace" {
-			if m := marketMap[strings.ToLower(info.ManifestID)]; m != nil {
-				if raw, _ := m["manifest_raw"].(string); strings.TrimSpace(raw) != "" {
-					newManifest, _ = ParseManifestFromYAML([]byte(raw))
-				}
-			}
-		} else if info.UpdateSource == "url" {
-			newManifest = fetchedNew[i]
-		}
-
-		if newManifest != nil {
+		if newManifest := fetchedNew[i]; newManifest != nil {
 			idx := findAppIdx(apps, info.TaskID)
 			if idx >= 0 && strings.TrimSpace(apps[idx].ManifestRaw) != "" {
 				if oldManifest, oErr := ParseManifestFromYAML([]byte(apps[idx].ManifestRaw)); oErr == nil {
@@ -546,37 +512,16 @@ func (s *AppService) UpdateApp(taskID string, opts AppUpdateOptions, out io.Writ
 	}
 
 	// 3. 解析最新清单与原始 YAML
-	var (
-		newManifest *AppManifest
-		rawYAML     []byte
-		source      string
-	)
-	_, hasMarket, marketErr := s.marketHasApp(appCfg.ID)
-	if marketErr != nil {
-		return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("检查应用市场索引失败: %w", marketErr), "更新源不可达，本次按当前清单调和")
+	newManifest, rawYAML, source, fetchErr := fetchRemoteManifestForApp(appCfg.ManifestPath, appCfg.ID)
+	if errors.Is(fetchErr, ErrNoUpdateSource) {
+		return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("该应用无自动更新源（手动导入），请重新导入清单"), "该应用无自动更新源，本次按当前清单调和")
 	}
-	if hasMarket {
-		m, appMap, err := s.GetMarketplaceApp(appCfg.ID)
-		if err != nil {
-			return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("拉取市场最新清单失败: %w", err), "更新源不可达，本次按当前清单调和")
-		}
-		newManifest = m
-		rawYAML, _ = yaml.Marshal(appMap)
-		source = "marketplace"
-	} else if isHTTPURL(appCfg.ManifestPath) {
-		m, raw, err := ParseManifestFromURL(appCfg.ManifestPath, "")
-		if err != nil {
-			return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("拉取远程最新清单失败: %w", err), "更新源不可达，本次按当前清单调和")
-		}
-		// 更新执行同样校验远程清单归属：URL 内容被替换为其他应用时拒绝覆盖，防止把已装应用原地更新成别的应用
-		if appCfg.ID != "" && m.ID != "" && !strings.EqualFold(strings.TrimSpace(m.ID), strings.TrimSpace(appCfg.ID)) {
-			return nil, fmt.Errorf("远程清单已不属于当前应用（已装 %s，远程 %s），为避免错误覆盖已停止更新，请卸载后重新导入", appCfg.ID, m.ID)
-		}
-		newManifest = m
-		rawYAML = raw
-		source = "url"
-	} else {
-		return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("该应用无自动更新源（手动导入或已从市场移除），请重新导入清单"), "该应用无自动更新源，本次按当前清单调和")
+	if fetchErr != nil {
+		return nil, s.autoSkipOr(appCfg, opts, fmt.Errorf("拉取远程最新清单失败: %w", fetchErr), "更新源不可达，本次按当前清单调和")
+	}
+	// 更新执行校验远程清单归属：URL 内容被替换为其他应用时拒绝覆盖，防止把已装应用原地更新成别的应用
+	if appCfg.ID != "" && newManifest.ID != "" && !strings.EqualFold(strings.TrimSpace(newManifest.ID), strings.TrimSpace(appCfg.ID)) {
+		return nil, fmt.Errorf("远程清单已不属于当前应用（已装 %s，远程 %s），为避免错误覆盖已停止更新，请卸载后重新导入", appCfg.ID, newManifest.ID)
 	}
 
 	log("==================================================================")
@@ -911,20 +856,6 @@ func (s *AppService) clearDegeneratePreviousSnapshot(taskID string) {
 	unified := task.GetUnifiedConfig()
 	unified.App = appCfg
 	database.DB.Model(&task).Update("unified_config", unified.ToJSON())
-}
-
-// marketHasApp 检查市场索引中是否存在指定应用（使用缓存）
-func (s *AppService) marketHasApp(manifestID string) (map[string]interface{}, bool, error) {
-	market, err := s.FetchMarketplaceCached(false)
-	if err != nil || market == nil {
-		return nil, false, err
-	}
-	for _, am := range market.Apps {
-		if id, _ := am["id"].(string); strings.EqualFold(strings.TrimSpace(id), manifestID) {
-			return am, true, nil
-		}
-	}
-	return nil, false, nil
 }
 
 // checkRequiredEnvs 409 安全阀：校验新清单必填环境变量是否全部有可用值

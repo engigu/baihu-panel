@@ -159,37 +159,18 @@ func pendingGateDecision(appCfg *models.AppTaskConfig, reason string) *GateDecis
 }
 
 // fetchGateLatestManifest 闸门检测的最新清单获取；拿不到可靠清单时返回 nil（静默跳过，不误报）。
-// 源判定与 CheckUpdates 保持一致：清单 ID 能在市场索引匹配 → 市场源；否则 URL 源
 func (s *AppService) fetchGateLatestManifest(appCfg *models.AppTaskConfig) *AppManifest {
-	// 市场源：可达且收录该应用时使用市场清单；不可达或未收录时继续尝试 URL（URL 源应用不依赖市场可用性）
-	if appCfg.ID != "" {
-		if market, err := s.FetchMarketplaceCached(false); err == nil && market != nil {
-			for _, am := range market.Apps {
-				if id, _ := am["id"].(string); strings.EqualFold(strings.TrimSpace(id), appCfg.ID) {
-					if raw, _ := am["manifest_raw"].(string); strings.TrimSpace(raw) != "" {
-						if m, pErr := ParseManifestFromYAML([]byte(raw)); pErr == nil {
-							return m
-						}
-					}
-					return nil
-				}
-			}
-		}
+	m, _, source, err := fetchRemoteManifestForApp(appCfg.ManifestPath, appCfg.ID)
+	if source == "manual" {
+		return nil
 	}
-
-	if isHTTPURL(appCfg.ManifestPath) {
-		m, _, err := ParseManifestFromURL(appCfg.ManifestPath, "")
-		if err != nil {
-			if cm, ok := getCachedURLManifest(appCfg.ManifestPath); ok {
-				return cm
-			}
-			return nil
+	if err != nil {
+		if cm, ok := getCachedURLManifest(appCfg.ManifestPath); ok {
+			return cm
 		}
-		return m
+		return nil
 	}
-
-	// manual（手动导入 / 市场已下架且无 URL）无自动更新源，闸门不适用
-	return nil
+	return m
 }
 
 // applyGateBlock 落闸门挂起标记 + 应用日志未读提示（同应用同标题未读提示 upsert 去重）。

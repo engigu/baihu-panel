@@ -90,8 +90,6 @@ func TestNewBaihuMCPServer(t *testing.T) {
 		"save_script",
 		"delete_script",
 		"search_scripts",
-		"list_store_apps",
-		"get_store_app",
 		"list_installed_apps",
 		"get_installed_app",
 		"install_app",

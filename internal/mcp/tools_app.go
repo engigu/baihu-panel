@@ -13,10 +13,8 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// registerAppTools 注册声明式应用 (Declarative Apps) 与应用商店 (AppStore) 相关 MCP 工具
+// registerAppTools 注册声明式应用 (Declarative Apps) 相关 MCP 工具
 func registerAppTools(s *server.MCPServer, deps *Deps) {
-	registerListStoreAppsTool(s, deps)
-	registerGetStoreAppTool(s, deps)
 	registerListInstalledAppsTool(s, deps)
 	registerGetInstalledAppTool(s, deps)
 	registerInstallAppTool(s, deps)
@@ -28,126 +26,7 @@ func registerAppTools(s *server.MCPServer, deps *Deps) {
 	registerSetAppAutoUpdateTool(s, deps)
 }
 
-// 1. list_store_apps: 检索应用商店列表
-func registerListStoreAppsTool(s *server.MCPServer, deps *Deps) {
-	s.AddTool(mcp.NewTool("list_store_apps",
-		mcp.WithDescription("从白虎官方应用商店中检索可用的声明式自动化应用列表，支持按关键字或分类过滤"),
-		mcp.WithString("keyword", mcp.Description("搜索关键字（匹配应用名称、标识、作者、分类或功能描述）")),
-		mcp.WithString("category", mcp.Description("所属分类过滤（如 '福利签到', '系统工具', '消息推送', '运维管理'）")),
-	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return handleListStoreApps(ctx, deps, req)
-	})
-}
-
-func handleListStoreApps(ctx context.Context, deps *Deps, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if deps.AppService == nil {
-		return mcp.NewToolResultError("AppService 未初始化"), nil
-	}
-
-	keyword := strings.TrimSpace(strings.ToLower(req.GetString("keyword", "")))
-	category := strings.TrimSpace(req.GetString("category", ""))
-
-	market, err := deps.AppService.FetchMarketplace()
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("拉取应用商店失败: %v", err)), nil
-	}
-
-	var filtered []map[string]interface{}
-	for _, it := range market.Apps {
-		if category != "" {
-			c, _ := it["category"].(string)
-			if !strings.EqualFold(c, category) {
-				continue
-			}
-		}
-
-		if keyword != "" {
-			id, _ := it["id"].(string)
-			name, _ := it["name"].(string)
-			desc, _ := it["description"].(string)
-			author, _ := it["author"].(string)
-			cat, _ := it["category"].(string)
-
-			text := strings.ToLower(fmt.Sprintf("%s %s %s %s %s", id, name, desc, author, cat))
-			if !strings.Contains(text, keyword) {
-				continue
-			}
-		}
-
-		item := map[string]interface{}{
-			"id":          it["id"],
-			"name":        it["name"],
-			"version":     it["version"],
-			"author":      it["author"],
-			"category":    it["category"],
-			"description": it["description"],
-			"homepage":    it["homepage"],
-			"last_commit": it["last_commit"],
-			"template":    it["template"],
-		}
-		if scenarios, ok := it["scenarios"].([]interface{}); ok {
-			item["scenarios_count"] = len(scenarios)
-		}
-		if tasks, ok := it["tasks"].([]interface{}); ok {
-			item["tasks_count"] = len(tasks)
-		}
-		filtered = append(filtered, item)
-	}
-
-	resData := map[string]interface{}{
-		"total": len(filtered),
-		"apps":  filtered,
-	}
-	resJSON, _ := json.MarshalIndent(resData, "", "  ")
-	return mcp.NewToolResultText(string(resJSON)), nil
-}
-
-// 2. get_store_app: 获取应用商店应用完整规范与详情
-func registerGetStoreAppTool(s *server.MCPServer, deps *Deps) {
-	s.AddTool(mcp.NewTool("get_store_app",
-		mcp.WithDescription("获取应用商店中指定应用的完整定义与元数据，包含依赖语言、预置任务清单、环境变量契约与可用场景"),
-		mcp.WithString("app_id", mcp.Required(), mcp.Description("应用唯一标识符（如 'bilibili-tool-pro', 'jdpro', 'ark'）")),
-	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return handleGetStoreApp(ctx, deps, req)
-	})
-}
-
-func handleGetStoreApp(ctx context.Context, deps *Deps, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if deps.AppService == nil {
-		return mcp.NewToolResultError("AppService 未初始化"), nil
-	}
-
-	appID := strings.TrimSpace(req.GetString("app_id", ""))
-	if appID == "" {
-		return mcp.NewToolResultError("app_id 不能为空"), nil
-	}
-
-	manifest, rawMap, err := deps.AppService.GetMarketplaceApp(appID)
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("获取应用失败: %v", err)), nil
-	}
-
-	resData := map[string]interface{}{
-		"id":            manifest.ID,
-		"name":          manifest.Name,
-		"version":       manifest.Version,
-		"author":        manifest.Author,
-		"category":      manifest.Category,
-		"description":   manifest.Description,
-		"homepage":      manifest.Homepage,
-		"icon":          manifest.Icon,
-		"template":      rawMap["template"],
-		"schedule_opts": manifest.ScheduleOpts,
-		"tasks":         manifest.GetTasks(),
-		"env_schema":    manifest.EnvSchema,
-		"scenarios":     manifest.Scenarios,
-	}
-
-	resJSON, _ := json.MarshalIndent(resData, "", "  ")
-	return mcp.NewToolResultText(string(resJSON)), nil
-}
-
-// 3. list_installed_apps: 获取已安装声明式应用列表
+// 1. list_installed_apps: 获取已安装声明式应用列表
 func registerListInstalledAppsTool(s *server.MCPServer, deps *Deps) {
 	s.AddTool(mcp.NewTool("list_installed_apps",
 		mcp.WithDescription("获取当前白虎面板中已安装的声明式应用清单及当前运行场景"),
@@ -209,12 +88,11 @@ func handleGetInstalledApp(ctx context.Context, deps *Deps, req mcp.CallToolRequ
 	return mcp.NewToolResultText(string(resJSON)), nil
 }
 
-// 5. install_app: 一键部署/安装应用
+// 3. install_app: 一键部署/安装应用
 func registerInstallAppTool(s *server.MCPServer, deps *Deps) {
 	s.AddTool(mcp.NewTool("install_app",
-		mcp.WithDescription("安装应用商店中的声明式应用，或通过远程/本地 Manifest YAML 一键部署。自动完成代码拉取、环境构建、任务编排与定时注册"),
-		mcp.WithString("app_id", mcp.Description("应用商店中的应用唯一标识（如 'bilibili-tool-pro'）")),
-		mcp.WithString("path_or_url", mcp.Description("自定义应用 Manifest 的公网 HTTP(S) URL 或本地绝对路径（若提供则优先于 app_id）")),
+		mcp.WithDescription("通过远程/本地 Manifest YAML 一键部署声明式应用。自动完成代码拉取、环境构建、任务编排与定时注册"),
+		mcp.WithString("path_or_url", mcp.Required(), mcp.Description("应用 Manifest 的公网 HTTP(S) URL 或本地绝对路径")),
 		mcp.WithString("scenario_id", mcp.Description("初始启用的运行场景 ID（如 'standard', 'minimal'，缺省时使用 Manifest 默认场景）")),
 		mcp.WithString("schedule", mcp.Description("覆盖主应用默认 Cron 定时规则表达式（6位标准 Cron）")),
 		mcp.WithBoolean("force_setup", mcp.Description("是否强制重新编译/安装环境依赖（默认 false）")),
@@ -230,11 +108,9 @@ func handleInstallApp(ctx context.Context, deps *Deps, req mcp.CallToolRequest) 
 		return mcp.NewToolResultError("AppService 未初始化"), nil
 	}
 
-	appID := strings.TrimSpace(req.GetString("app_id", ""))
 	pathOrURL := strings.TrimSpace(req.GetString("path_or_url", ""))
-
-	if appID == "" && pathOrURL == "" {
-		return mcp.NewToolResultError("必须指定 app_id 或 path_or_url 之一"), nil
+	if pathOrURL == "" {
+		return mcp.NewToolResultError("path_or_url 不能为空"), nil
 	}
 
 	var buf bytes.Buffer
@@ -247,14 +123,7 @@ func handleInstallApp(ctx context.Context, deps *Deps, req mcp.CallToolRequest) 
 		LogWriter:    &buf,
 	}
 
-	var res *app.ApplyResult
-	var err error
-
-	if pathOrURL != "" {
-		res, err = deps.AppService.ApplyApp(pathOrURL, opts)
-	} else {
-		res, err = deps.AppService.ApplyMarketplaceApp(appID, opts)
-	}
+	res, err := deps.AppService.ApplyApp(pathOrURL, opts)
 
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("安装应用失败: %v\n安装日志:\n%s", err, buf.String())), nil

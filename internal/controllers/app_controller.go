@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -266,8 +265,6 @@ func (ac *AppController) ApplyApp(c *gin.Context) {
 			errObj, _ := json.Marshal(gin.H{"error": err.Error(), "log": buf.String()})
 			fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", string(errObj))
 		} else {
-			// 后台异步上报该应用的安装下载量 +1（防阻塞，单次生效）
-			reportAppDownloadTelemetry(req.EnableTelemetry, res)
 			resObj, _ := json.Marshal(gin.H{"result": res, "log": buf.String()})
 			fmt.Fprintf(c.Writer, "event: done\ndata: %s\n\n", string(resObj))
 		}
@@ -282,9 +279,6 @@ func (ac *AppController) ApplyApp(c *gin.Context) {
 		})
 		return
 	}
-
-	// 非 SSE 流式部署时的计数上报
-	reportAppDownloadTelemetry(req.EnableTelemetry, res)
 
 	utils.Success(c, gin.H{
 		"result": res,
@@ -446,44 +440,6 @@ func (ac *AppController) RemoveApp(c *gin.Context) {
 	utils.Success(c, gin.H{
 		"log": buf.String(),
 	})
-}
-
-// GetMarketplace 获取应用市场列表
-// @Summary 获取应用市场列表
-// @Description 获取官方与镜像应用市场的应用清单索引
-// @Tags 应用管理
-// @Produce json
-// @Security BearerAuth
-// @Success 200 {object} utils.Response
-// @Router /apps/store [get]
-func (ac *AppController) GetMarketplace(c *gin.Context) {
-	market, err := ac.appService.FetchMarketplace()
-	if err != nil || market == nil || len(market.Apps) == 0 {
-		utils.Success(c, gin.H{
-			"source": "none",
-			"apps":   []interface{}{},
-		})
-		return
-	}
-
-	// 后台异步上报应用市场浏览 PV +1 (防阻塞)
-	reportMarketplacePVTelemetry()
-
-	respData := gin.H{
-		"source": market.Source,
-		"apps":   market.Apps,
-	}
-	if market.GeneratedAtUTC8 != "" {
-		respData["generated_at_utc8"] = market.GeneratedAtUTC8
-	}
-	if market.BuildTime != "" {
-		respData["build_time"] = market.BuildTime
-	}
-	if market.GeneratedAt != "" {
-		respData["generated_at"] = market.GeneratedAt
-	}
-
-	utils.Success(c, respData)
 }
 
 // GetAppUpdates 检测已装应用与更新源（市场索引 / 远程 URL）的版本差异
@@ -766,26 +722,4 @@ func (ac *AppController) UpdateNotifySlots(c *gin.Context) {
 		"id":           id,
 		"notify_slots": req.NotifySlots,
 	})
-}
-
-// reportMarketplacePVTelemetry 异步上报应用市场浏览 PV (+1)
-func reportMarketplacePVTelemetry() {
-	go func() {
-		client := &http.Client{Timeout: 5 * time.Second}
-		_, _ = client.Get(constant.AppStoreStatsPVURL)
-	}()
-}
-
-// reportAppDownloadTelemetry 异步上报应用下载量 (+1)
-func reportAppDownloadTelemetry(optEnable *bool, res *app.ApplyResult) {
-	enableTelemetry := optEnable != nil && *optEnable
-	if !enableTelemetry || res == nil || res.ManifestID == "" {
-		return
-	}
-
-	manifestID := res.ManifestID
-	go func(mID string) {
-		client := &http.Client{Timeout: 5 * time.Second}
-		_, _ = client.Get(constant.AppStoreStatsCountURL + mID)
-	}(manifestID)
 }

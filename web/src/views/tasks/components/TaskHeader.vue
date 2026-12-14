@@ -242,8 +242,8 @@ function blurActive() {
             <DropdownMenuItem class="cursor-pointer gap-2.5 py-2" @select="() => { blurActive(); router.push('/apps'); }">
               <Package class="h-4 w-4 shrink-0" :class="TASK_TYPE_CONFIG[TASK_TYPE.APP]?.color" />
               <div class="flex flex-col min-w-0">
-                <span class="font-medium text-sm leading-none mb-1 whitespace-nowrap">从应用市场安装</span>
-                <span class="text-[11px] text-muted-foreground leading-none whitespace-nowrap">探索并一键部署预装应用</span>
+                <span class="font-medium text-sm leading-none mb-1 whitespace-nowrap">安装应用 (Apply)</span>
+                <span class="text-[11px] text-muted-foreground leading-none whitespace-nowrap">通过 YAML 路径、链接或内容部署应用</span>
               </div>
             </DropdownMenuItem>
             <DropdownMenuSeparator />

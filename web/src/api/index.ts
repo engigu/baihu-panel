@@ -626,7 +626,6 @@ export const api = {
       query.set('clean_envs', String(cleanEnvs))
       return request<{ log: string }>(`/apps/${id}?${query.toString()}`, { method: 'DELETE' })
     },
-    marketplace: () => request<{ source: string; apps: MarketplaceApp[] }>('/apps/store'),
     updates: () => request<{ updates: AppUpdateInfo[]; updatable_count: number; checked_at: string }>('/apps/updates'),
     setAutoUpdate: (id: string, enabled: boolean) => request<{ app: AppItem; auto_update: boolean }>(`/apps/${id}/auto-update`, { method: 'POST', body: JSON.stringify({ enabled }) }),
     updateNotifySlots: (id: string, notify_slots: Record<string, string>) => request<{ id: string; notify_slots: Record<string, string> }>(`/apps/${id}/notify-slots`, { method: 'PUT', body: JSON.stringify({ notify_slots }) })

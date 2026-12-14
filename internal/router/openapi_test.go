@@ -28,7 +28,6 @@ func TestOpenAPIAppRoutes_RegistrationAndAuth(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/open2api/v1/apps"},
-		{http.MethodGet, "/open2api/v1/apps/store"},
 		{http.MethodGet, "/open2api/v1/apps/updates"},
 		{http.MethodGet, "/open2api/v1/apps/test-app-id"},
 		{http.MethodPost, "/open2api/v1/apps/apply"},
@@ -66,7 +65,6 @@ func TestOpenAPIAppRoutes_RegisteredRoutesList(t *testing.T) {
 
 	expectedRoutes := map[string]string{
 		"GET:/open2api/v1/apps":                  "GetApps",
-		"GET:/open2api/v1/apps/store":            "GetMarketplace",
 		"GET:/open2api/v1/apps/updates":          "GetAppUpdates",
 		"GET:/open2api/v1/apps/:id":              "GetApp",
 		"POST:/open2api/v1/apps/apply":           "ApplyApp",
