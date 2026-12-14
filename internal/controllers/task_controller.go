@@ -656,40 +656,34 @@ func (tc *TaskController) deleteRepoPhysicalFiles(task *models.Task) {
 	}
 	repoCfg := *repoCfgPtr
 
-	targetPath := repoCfg.TargetPath
-	if targetPath == "" {
-		// 如果 TargetPath 为空，调用系统的计算函数获取默认目录名
-		repoId := utils.GetRepoIdentifier(repoCfg.SourceURL, repoCfg.Branch)
-		if repoId != "" {
-			targetPath = repoId
-			logger.Infof("[Controller] TargetPath 为空，使用计算出的标识符: %s", targetPath)
-		}
-	}
-
-	if targetPath == "" || targetPath == constant.ScriptsDirPlaceholder {
-		logger.Warnf("[Controller] 任务 %s 无法确定有效的物理删除路径，跳过", task.Name)
+	if repoCfg.SingleFile {
+		logger.Warnf("[Controller] 任务 %s 为单文件同步模式，跳过物理删除文件夹", task.Name)
 		return
 	}
 
-	// 确定绝对路径并进行安全校验
-	scriptsDir := constant.ScriptsWorkDir
-	subPath := targetPath
-	if strings.HasPrefix(subPath, constant.ScriptsDirPlaceholder) {
-		subPath = strings.TrimPrefix(subPath, constant.ScriptsDirPlaceholder)
+	absTargetPath := getRepoPhysicalPath(repoCfg.TargetPath, repoCfg.RepoDirName, repoCfg.SourceURL, repoCfg.Branch)
+	if absTargetPath == "" {
+		logger.Warnf("[Controller] 任务 %s 无法确定有效的独立仓库目录（可能为共享目录），跳过物理删除", task.Name)
+		return
 	}
 
-	absTargetPath, safe := utils.SafeJoin(scriptsDir, subPath)
-	absScriptsDir, _ := filepath.Abs(scriptsDir)
+	absScriptsDir, err := filepath.Abs(constant.ScriptsWorkDir)
+	if err != nil {
+		logger.Errorf("[Controller] 解析脚本工作目录失败: %v", err)
+		return
+	}
 
-	if safe && absTargetPath != absScriptsDir {
-		err := os.RemoveAll(absTargetPath)
-		if err != nil {
-			logger.Errorf("[Controller] 物理删除文件夹失败: %s, 路径: %s, 错误: %v", task.Name, absTargetPath, err)
-		} else {
-			logger.Infof("[Controller] 已成功物理删除文件夹: %s, 路径: %s", task.Name, absTargetPath)
-		}
-	} else {
+	rel, relErr := filepath.Rel(absScriptsDir, absTargetPath)
+	isInsideScripts := relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	if !isInsideScripts {
 		logger.Warnf("[Controller] 拒绝物理删除安全目录之外的路径: %s", absTargetPath)
+		return
+	}
+
+	if err := os.RemoveAll(absTargetPath); err != nil {
+		logger.Errorf("[Controller] 物理删除文件夹失败: %s, 路径: %s, 错误: %v", task.Name, absTargetPath, err)
+	} else {
+		logger.Infof("[Controller] 已成功物理删除文件夹: %s, 路径: %s", task.Name, absTargetPath)
 	}
 }
 
