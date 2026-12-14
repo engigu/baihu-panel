@@ -6,6 +6,22 @@ outline: 2
 
 本页面记录了baihu-panel的主要版本更新历史。
 
+## 2026.12.14 (v1.8.0)
+### 应用声明式任务通知与条件推送、应用安装页解耦重构、语言安装时间排序及安全稳定性修复
+- **应用声明式任务通知与条件推送 ([#244](https://github.com/engigu/baihu-panel/issues/244))**：
+  - 支持在应用清单 `app.yaml` 中声明 `notifications.slots` 与 `notifications.rules`，支持 `send_when` 条件匹配、自定义模板及日志变量提取；
+  - 应用安装、更新与卸载时按 `source='app'` 隔离托管通知绑定，不影响用户手工配置的通知规则。
+- **应用商店与面板解耦（专注 Apply 安装）**：
+  - 移除面板内置应用商店页面、`/apps/store` 接口与 MCP 商店检索工具，保留轻量的「应用安装 (Apply)」页面与 `?apply_url=` 预填支持；
+  - 历史通过商店安装的应用自动转为直连拉取 `app.yaml` 检测与更新。
+- **语言安装列表时间排序 ([#243](https://github.com/engigu/baihu-panel/issues/243))**：
+  - 语言依赖管理列表支持按安装时间排序显示。
+- **安全与 Bug 修复**：
+  - 退出登录时吊销旧 JWT ([#241](https://github.com/engigu/baihu-panel/issues/241))；
+  - 修复删除仓库同步任务勾选物理删除文件夹时误删父目录的问题 ([#250](https://github.com/engigu/baihu-panel/issues/250))；
+  - 过滤同名环境变量合并时的空值并拦截跨类型重名冲突 ([#239](https://github.com/engigu/baihu-panel/issues/239))；
+  - 升级 Hugo、glob、minimatch 等依赖版本。
+
 ## 2026.11.14 (v1.7.0)
 ### 终端交互式控制台全新上线 (baihu tui)、登录页演示环境一键填入与提示卡片、命令规范收敛与代码健康治理
 - **终端交互式控制台全新上线 (CLI & TUI & Feature)**：
