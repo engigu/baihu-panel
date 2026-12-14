@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/engigu/baihu-panel/internal/services/relation"
 	"github.com/engigu/baihu-panel/internal/utils"
 	"github.com/engigu/baihu-panel/internal/windows"
+	"gorm.io/gorm"
 )
 
 // LogFunc 日志输出函数签名
@@ -26,6 +28,7 @@ type ApplyOptions struct {
 	ManifestPath  string              // Manifest 来源路径或 URL
 	ScenarioID    string              // 指定激活的场景 ID（留空默认选择 default 场景）
 	EnvValues     map[string]string   // 用户指定的环境变量覆盖值
+	NotifySlots   map[string]string   // 用户指定的通知槽位渠道映射 (slot_id -> way_id)
 	SkipSetup     bool                // 是否跳过依赖安装
 	SkipSync      bool                // 是否跳过代码源拉取
 	ForceSetup    bool                // 强制执行依赖安装与编译（跳过 check 探活）
@@ -150,6 +153,15 @@ func (a *AppApplier) Apply(manifest *AppManifest, rawYAML []byte, opts ApplyOpti
 	// 阶段 6: 场景编排与受控任务批量生成/热更新 (把 masterTask.ID 传入作为受控子任务的 source_id)
 	createdTasks, updatedTasks, err := a.orchestrateTasks(manifest, appDir, masterTask.ID, activeScenarioID, opts, log)
 	if err != nil {
+		return nil, err
+	}
+
+	// 阶段 7: 声明式通知规则编排（独立于用户手工绑定）
+	var effectiveNotifySlots map[string]string
+	if savedCfg := masterTask.GetAppConfig(); savedCfg != nil {
+		effectiveNotifySlots = savedCfg.NotifySlots
+	}
+	if err := a.orchestrateNotifications(manifest, masterTask.ID, effectiveNotifySlots, log); err != nil {
 		return nil, err
 	}
 
@@ -639,12 +651,22 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 		}
 	}
 
-	defaultUnifiedConfig := models.UnifiedTaskConfig{
-		Common: &models.CommonConfig{
-			Concurrency: 0,
-			AllEnvs:     true,
-		},
-	}.ToJSON()
+	// 预加载当前主应用下的所有受控子任务，优先按 manifest_task_id 匹配，兜底按 name 匹配
+	var existingChildTasks []models.Task
+	database.DB.Where("source_id = ? AND type = ?", masterTaskID, constant.TaskTypeNormal).Find(&existingChildTasks)
+	childByManifestID := make(map[string]models.Task, len(existingChildTasks))
+	childByName := make(map[string]models.Task, len(existingChildTasks))
+	for i := range existingChildTasks {
+		ct := existingChildTasks[i]
+		if common := ct.GetCommonConfig(); common != nil && common.ManifestTaskID != "" {
+			childByManifestID[common.ManifestTaskID] = ct
+		}
+		if ct.Name != "" {
+			childByName[ct.Name] = ct
+		}
+	}
+
+	foundTaskIDs := make(map[string]bool)
 
 	for _, t := range tasksList {
 		foundTaskNames[t.Name] = true
@@ -693,9 +715,12 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 			taskLangs = manifest.GetLanguages()
 		}
 
-		var existingTask models.Task
-		tx := database.DB.Where("source_id = ? AND type = ? AND name = ?", masterTaskID, constant.TaskTypeNormal, t.Name).Limit(1).Find(&existingTask)
-		if tx.RowsAffected > 0 {
+		existingTask, hasExisting := childByManifestID[t.ID]
+		if !hasExisting {
+			existingTask, hasExisting = childByName[t.Name]
+		}
+		if hasExisting {
+			foundTaskIDs[existingTask.ID] = true
 			// 定制识别保留：子任务 Cron 与旧清单基线不一致 → 视为用户定制，保留用户值
 			if existingTask.Schedule != "" && scheduleCron != "" {
 				baseCron, hasBase := baseCrons[t.Name]
@@ -720,16 +745,13 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 			existingTask.Type = constant.TaskTypeNormal
 			existingTask.SourceID = masterTaskID
 
-			// 如果原 UnifiedConfig 为空或未包含 Common，则确保具备全量环境变量注入策略
-			if string(existingTask.UnifiedConfig) == "" || string(existingTask.UnifiedConfig) == "{}" {
-				existingTask.UnifiedConfig = models.BigText(defaultUnifiedConfig)
-			} else {
-				existingUnified := models.ParseUnifiedTaskConfig(string(existingTask.UnifiedConfig))
-				if existingUnified.Common == nil {
-					existingUnified.Common = &models.CommonConfig{AllEnvs: true}
-					existingTask.UnifiedConfig = models.BigText(existingUnified.ToJSON())
-				}
+			// 确保具备全量环境变量注入策略及稳定的 manifest_task_id
+			existingUnified := models.ParseUnifiedTaskConfig(string(existingTask.UnifiedConfig))
+			if existingUnified.Common == nil {
+				existingUnified.Common = &models.CommonConfig{AllEnvs: true}
 			}
+			existingUnified.Common.ManifestTaskID = t.ID
+			existingTask.UnifiedConfig = models.BigText(existingUnified.ToJSON())
 
 			if err := database.DB.Model(&existingTask).Select("Name", "Command", "Schedule", "WorkDir", "Timeout", "Languages", "Type", "SourceID", "UnifiedConfig").Updates(&existingTask).Error; err != nil {
 				return nil, nil, fmt.Errorf("更新任务 '%s' 失败: %w", t.Name, err)
@@ -737,6 +759,13 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 			relation.DataRelation.SaveTags(existingTask.ID, constant.RelationTypeTaskTag, taskTag)
 			updatedTasks = append(updatedTasks, t.Name)
 		} else {
+			childUnified := models.UnifiedTaskConfig{
+				Common: &models.CommonConfig{
+					Concurrency:    0,
+					AllEnvs:        true,
+					ManifestTaskID: t.ID,
+				},
+			}.ToJSON()
 			newTask := models.Task{
 				ID:            utils.GenerateID(),
 				Name:          t.Name,
@@ -750,11 +779,12 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 				Languages:     taskLangs,
 				SourceID:      masterTaskID,
 				CleanConfig:   `{"type":"count","keep":30}`,
-				UnifiedConfig: models.BigText(defaultUnifiedConfig),
+				UnifiedConfig: models.BigText(childUnified),
 			}
 			if err := database.DB.Create(&newTask).Error; err != nil {
 				return nil, nil, fmt.Errorf("创建任务 '%s' 失败: %w", t.Name, err)
 			}
+			foundTaskIDs[newTask.ID] = true
 			relation.DataRelation.SaveTags(newTask.ID, constant.RelationTypeTaskTag, taskTag)
 			createdTasks = append(createdTasks, t.Name)
 		}
@@ -792,8 +822,9 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 	var oldTasks []models.Task
 	if err := database.DB.Where("source_id = ? AND type = ?", masterTaskID, constant.TaskTypeNormal).Find(&oldTasks).Error; err == nil {
 		for _, ot := range oldTasks {
-			if !foundTaskNames[ot.Name] {
+			if !foundTaskIDs[ot.ID] && !foundTaskNames[ot.Name] {
 				log("  - [移除] 旧版本已废弃任务: %s", ot.Name)
+				database.DB.Where("type = ? AND data_id = ?", constant.BindingTypeTask, ot.ID).Delete(&models.NotifyBinding{})
 				relation.DataRelation.CleanRelations(ot.ID, constant.RelationTypeTaskTag)
 				relation.DataRelation.CleanRelations(ot.ID, constant.RelationTypeTaskEnv)
 				database.DB.Unscoped().Where("id = ?", ot.ID).Delete(&models.Task{})
@@ -802,6 +833,114 @@ func (a *AppApplier) orchestrateTasks(manifest *AppManifest, appDir string, mast
 	}
 
 	return createdTasks, updatedTasks, nil
+}
+
+// orchestrateNotifications 编排应用声明式通知绑定（仅管理 source='app' 的绑定，与用户手工绑定隔离）
+func (a *AppApplier) orchestrateNotifications(manifest *AppManifest, masterTaskID string, notifySlots map[string]string, log LogFunc) error {
+	// 查询当前应用的所有受控子任务，构建 manifest_task_id -> runtime Task.ID 映射
+	var childTasks []models.Task
+	database.DB.Where("source_id = ? AND type = ?", masterTaskID, constant.TaskTypeNormal).Find(&childTasks)
+	manifestTaskToID := make(map[string]string, len(childTasks))
+	nameToID := make(map[string]string, len(childTasks))
+	for _, ct := range childTasks {
+		if common := ct.GetCommonConfig(); common != nil && common.ManifestTaskID != "" {
+			manifestTaskToID[common.ManifestTaskID] = ct.ID
+		}
+		nameToID[ct.Name] = ct.ID
+	}
+
+	// 如果清单未声明 notifications，则仅清理该应用此前托管的绑定（保留手工绑定）
+	if manifest.Notifications == nil || len(manifest.Notifications.Rules) == 0 {
+		return database.DB.Where("source = ? AND app_id = ?", "app", masterTaskID).Delete(&models.NotifyBinding{}).Error
+	}
+
+	// 加载有效通知渠道集合，避免写入指向不存在渠道的悬空绑定
+	var ways []models.NotifyWay
+	database.DB.Select("id").Find(&ways)
+	validWays := make(map[string]bool, len(ways))
+	for _, w := range ways {
+		validWays[w.ID] = true
+	}
+
+	var desiredBindings []models.NotifyBinding
+	for _, rule := range manifest.Notifications.Rules {
+		wayID := ""
+		if notifySlots != nil {
+			wayID = strings.TrimSpace(notifySlots[rule.Slot])
+		}
+		if wayID == "" {
+			continue
+		}
+		if !validWays[wayID] {
+			if log != nil {
+				log("  ! 通知规则 '%s' 绑定的渠道 (%s) 不存在，已跳过", rule.ID, wayID)
+			}
+			continue
+		}
+
+		runtimeTaskID := manifestTaskToID[rule.TaskID]
+		if runtimeTaskID == "" {
+			if tDef, ok := manifest.GetTask(rule.TaskID); ok {
+				runtimeTaskID = nameToID[tDef.Name]
+			}
+		}
+		if runtimeTaskID == "" {
+			continue
+		}
+
+		enableLog := false
+		if rule.EnableLog != nil {
+			enableLog = *rule.EnableLog
+		}
+		logLimit := rule.LogLimit
+		if logLimit <= 0 {
+			logLimit = 1000
+		}
+
+		extraObj := models.BindingExtra{
+			EnableLog:       enableLog,
+			LogLimit:        logLimit,
+			SendWhen:        rule.SendWhen,
+			TitleTemplate:   rule.TitleTemplate,
+			ContentTemplate: rule.ContentTemplate,
+			Variables:       rule.Variables,
+		}
+		extraBytes, _ := json.Marshal(extraObj)
+
+		for _, evt := range rule.Events {
+			desiredBindings = append(desiredBindings, models.NotifyBinding{
+				ID:     utils.GenerateID(),
+				Type:   constant.BindingTypeTask,
+				Event:  evt,
+				WayID:  wayID,
+				DataID: runtimeTaskID,
+				Source: "app",
+				AppID:  masterTaskID,
+				RuleID: rule.ID,
+				Extra:  models.BigText(extraBytes),
+			})
+		}
+	}
+
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("source = ? AND app_id = ?", "app", masterTaskID).Delete(&models.NotifyBinding{}).Error; err != nil {
+			return err
+		}
+		for i := range desiredBindings {
+			if err := tx.Create(&desiredBindings[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("编排应用通知绑定失败: %w", err)
+	}
+
+	if log != nil && len(desiredBindings) > 0 {
+		log("  ✓ 通知规则编排完成: 已托管 %d 条任务通知绑定", len(desiredBindings))
+	}
+	return nil
 }
 
 func sanitizeManifestPath(manifestPath string, manifest *AppManifest) string {
@@ -989,6 +1128,7 @@ func (a *AppApplier) saveMasterAppTask(manifest *AppManifest, rawYAML []byte, ap
 		CurrentScenario: activeScenarioID,
 		Status:          constant.AppStatusInstalled,
 		EnvValues:       envValues,
+		NotifySlots:     opts.NotifySlots,
 		BuildOpts: &models.AppBuildOpts{
 			ForceSetup:    opts.ForceSetup,
 			SkipSetup:     opts.SkipSetup,
@@ -1009,6 +1149,22 @@ func (a *AppApplier) saveMasterAppTask(manifest *AppManifest, rawYAML []byte, ap
 		if unified.App != nil {
 			if len(appCfg.EnvValues) == 0 && len(unified.App.EnvValues) > 0 {
 				appCfg.EnvValues = unified.App.EnvValues
+			}
+			if len(appCfg.NotifySlots) == 0 && len(unified.App.NotifySlots) > 0 {
+				appCfg.NotifySlots = unified.App.NotifySlots
+			} else if len(appCfg.NotifySlots) > 0 && len(unified.App.NotifySlots) > 0 {
+				mergedSlots := make(map[string]string, len(unified.App.NotifySlots)+len(appCfg.NotifySlots))
+				for k, v := range unified.App.NotifySlots {
+					mergedSlots[k] = v
+				}
+				for k, v := range appCfg.NotifySlots {
+					if strings.TrimSpace(v) == "" {
+						delete(mergedSlots, k)
+					} else {
+						mergedSlots[k] = v
+					}
+				}
+				appCfg.NotifySlots = mergedSlots
 			}
 			if appCfg.BuildOpts != nil && unified.App.BuildOpts != nil {
 				if appCfg.BuildOpts.OverwriteTask == nil && unified.App.BuildOpts.OverwriteTask != nil {

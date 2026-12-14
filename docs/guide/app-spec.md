@@ -21,3 +21,7 @@
     </div>
   </template>
 </ClientOnly>
+
+## 面板扩展规范：声明式通知 (`notifications`)
+
+面板支持在 `app.yaml` 中可选声明 `notifications` 节点，用于定义逻辑通知槽位 (`slots`) 与任务条件通知规则 (`rules`)。详细字段说明、条件匹配 (`send_when`) 语义及隔离机制请参考 [消息中心 - 应用声明式通知与条件推送](/guide/notify#进阶应用声明式通知与条件推送-issue-244)。

@@ -410,6 +410,7 @@ func registerAppRoutes(g *gin.RouterGroup, c *Controllers) {
 		apps.POST("/:id/update", middleware.DemoGuard("演示模式下禁止更新应用"), c.App.UpdateApp)
 		apps.POST("/:id/rollback", middleware.DemoGuard("演示模式下禁止回滚应用"), c.App.RollbackApp)
 		apps.POST("/:id/auto-update", middleware.DemoGuard("演示模式下禁止修改应用自动更新设置"), c.App.SetAppAutoUpdate)
+		apps.PUT("/:id/notify-slots", middleware.DemoGuard("演示模式下禁止修改应用通知配置"), c.App.UpdateNotifySlots)
 		apps.POST("/:id/switch", middleware.DemoGuard("演示模式下禁止切换应用场景"), c.App.SwitchScenario)
 		apps.POST("/:id/rebuild", middleware.DemoGuard("演示模式下禁止重新构建应用"), c.App.RebuildApp)
 		apps.DELETE("/:id", middleware.DemoGuard("演示模式下禁止卸载应用"), c.App.RemoveApp)

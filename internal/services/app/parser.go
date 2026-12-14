@@ -185,6 +185,7 @@ var preferredKeyOrder = map[string]int{
 	"env_schema":    16,
 	"tasks":         17,
 	"scenarios":     18,
+	"notifications": 19,
 }
 
 // SortManifestMapSlice 根据白虎应用规范 v1 标准固定节点顺序对 MapSlice 进行稳定排序

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/engigu/baihu-panel/internal/constant"
 	"github.com/engigu/baihu-panel/internal/models"
 )
 
@@ -42,9 +43,10 @@ type AppManifest struct {
 	Sources      []AppSource            `json:"sources,omitempty" yaml:"sources,omitempty"`             // 脚本/代码源列表
 	Setup       AppSetup          `json:"setup" yaml:"setup"`                                     // 原生 Shell 环境与依赖编排
 	EnvSchema   []AppEnvItem      `json:"env_schema,omitempty" yaml:"env_schema,omitempty"`       // 环境变量声明契约
-	SyncRules   *AppSyncRules     `json:"sync_rules,omitempty" yaml:"sync_rules,omitempty"`       // 任务映射规则与任务清单
-	Tasks       []AppTaskItem     `json:"tasks,omitempty" yaml:"tasks,omitempty"`                 // 顶层直接声明的任务 (兼容旧格式)
-	Scenarios   []AppScenarioItem `json:"scenarios,omitempty" yaml:"scenarios,omitempty"`         // 使用场景预设列表
+	SyncRules     *AppSyncRules     `json:"sync_rules,omitempty" yaml:"sync_rules,omitempty"`       // 任务映射规则与任务清单
+	Tasks         []AppTaskItem     `json:"tasks,omitempty" yaml:"tasks,omitempty"`                 // 顶层直接声明的任务 (兼容旧格式)
+	Scenarios     []AppScenarioItem `json:"scenarios,omitempty" yaml:"scenarios,omitempty"`         // 使用场景预设列表
+	Notifications *AppNotifications `json:"notifications,omitempty" yaml:"notifications,omitempty"` // 声明式任务通知配置
 }
 
 // AppSource 代码源/发布物规范，100% 映射 reposync 参数规范
@@ -384,6 +386,35 @@ type AppScenarioItem struct {
 	TaskPresets map[string]AppTaskPreset `json:"task_presets,omitempty" yaml:"task_presets,omitempty"` // 各任务的预设状态覆盖
 }
 
+// AppNotifications 声明式任务通知配置
+type AppNotifications struct {
+	SchemaVersion int             `json:"schema_version,omitempty" yaml:"schema_version,omitempty"`
+	Slots         []AppNotifySlot `json:"slots,omitempty" yaml:"slots,omitempty"`
+	Rules         []AppNotifyRule `json:"rules,omitempty" yaml:"rules,omitempty"`
+}
+
+// AppNotifySlot 逻辑通知渠道槽位
+type AppNotifySlot struct {
+	ID          string `json:"id" yaml:"id"`
+	Label       string `json:"label,omitempty" yaml:"label,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Required    bool   `json:"required,omitempty" yaml:"required,omitempty"`
+}
+
+// AppNotifyRule 声明式任务通知规则
+type AppNotifyRule struct {
+	ID              string                      `json:"id" yaml:"id"`
+	TaskID          string                      `json:"task_id" yaml:"task_id"`
+	Slot            string                      `json:"slot" yaml:"slot"`
+	Events          []string                    `json:"events" yaml:"events"`
+	SendWhen        *models.NotifySendCondition `json:"send_when,omitempty" yaml:"send_when,omitempty"`
+	TitleTemplate   string                      `json:"title_template,omitempty" yaml:"title_template,omitempty"`
+	ContentTemplate string                      `json:"content_template,omitempty" yaml:"content_template,omitempty"`
+	EnableLog       *bool                       `json:"enable_log,omitempty" yaml:"enable_log,omitempty"`
+	LogLimit        int                         `json:"log_limit,omitempty" yaml:"log_limit,omitempty"`
+	Variables       []string                    `json:"variables,omitempty" yaml:"variables,omitempty"`
+}
+
 // ==============================================================================
 // 结构数据校验方法 (Validation)
 // ==============================================================================
@@ -533,6 +564,103 @@ func (m *AppManifest) Validate() error {
 		}
 	}
 
+	// 6. 声明式通知配置校验
+	if err := m.validateNotifications(taskIDSet); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (m *AppManifest) validateNotifications(taskIDSet map[string]bool) error {
+	if m.Notifications == nil {
+		return nil
+	}
+	n := m.Notifications
+	if n.SchemaVersion != 0 && n.SchemaVersion != 1 {
+		return fmt.Errorf("notifications.schema_version 不支持: %d (当前仅支持 1)", n.SchemaVersion)
+	}
+	if n.SchemaVersion == 0 {
+		n.SchemaVersion = 1
+	}
+
+	slotIDSet := make(map[string]bool)
+	for i := range n.Slots {
+		slotID := strings.TrimSpace(n.Slots[i].ID)
+		if slotID == "" {
+			return fmt.Errorf("notifications.slots[%d] 的 id 不能为空", i)
+		}
+		if !manifestIDRegex.MatchString(slotID) {
+			return fmt.Errorf("通知槽位 id '%s' 包含非法字符，仅允许字母、数字、下划线及中划线", slotID)
+		}
+		if slotIDSet[slotID] {
+			return fmt.Errorf("存在重复的通知槽位 id: '%s'", slotID)
+		}
+		n.Slots[i].ID = slotID
+		if strings.TrimSpace(n.Slots[i].Label) == "" {
+			n.Slots[i].Label = slotID
+		}
+		slotIDSet[slotID] = true
+	}
+
+	validEvents := map[string]bool{
+		constant.EventTaskSuccess: true,
+		constant.EventTaskFailed:  true,
+		constant.EventTaskTimeout: true,
+	}
+
+	ruleIDSet := make(map[string]bool)
+	for i := range n.Rules {
+		rule := &n.Rules[i]
+		ruleID := strings.TrimSpace(rule.ID)
+		if ruleID == "" {
+			return fmt.Errorf("notifications.rules[%d] 的 id 不能为空", i)
+		}
+		if !manifestIDRegex.MatchString(ruleID) {
+			return fmt.Errorf("通知规则 id '%s' 包含非法字符，仅允许字母、数字、下划线及中划线", ruleID)
+		}
+		if ruleIDSet[ruleID] {
+			return fmt.Errorf("存在重复的通知规则 id: '%s'", ruleID)
+		}
+		rule.ID = ruleID
+		ruleIDSet[ruleID] = true
+
+		rule.TaskID = strings.TrimSpace(rule.TaskID)
+		if rule.TaskID == "" || !taskIDSet[rule.TaskID] {
+			return fmt.Errorf("通知规则 '%s' 引用的 task_id '%s' 不存在于应用任务列表中", ruleID, rule.TaskID)
+		}
+
+		rule.Slot = strings.TrimSpace(rule.Slot)
+		if rule.Slot == "" || !slotIDSet[rule.Slot] {
+			return fmt.Errorf("通知规则 '%s' 引用的槽位 '%s' 在 notifications.slots 中不存在", ruleID, rule.Slot)
+		}
+
+		if len(rule.Events) == 0 {
+			return fmt.Errorf("通知规则 '%s' 必须至少声明一个事件 (events)", ruleID)
+		}
+		for _, evt := range rule.Events {
+			if !validEvents[evt] {
+				return fmt.Errorf("通知规则 '%s' 包含不支持的事件类型 '%s'", ruleID, evt)
+			}
+		}
+
+		if rule.SendWhen != nil {
+			field := strings.TrimSpace(rule.SendWhen.Field)
+			if field == "" {
+				field = "log"
+				rule.SendWhen.Field = field
+			}
+			if field != "log" {
+				return fmt.Errorf("通知规则 '%s' 的 send_when.field '%s' 不受支持 (当前仅支持 log)", ruleID, field)
+			}
+			if strings.TrimSpace(rule.SendWhen.Regex) == "" {
+				return fmt.Errorf("通知规则 '%s' 配置了 send_when 但 regex 不能为空", ruleID)
+			}
+			if _, err := regexp.Compile(rule.SendWhen.Regex); err != nil {
+				return fmt.Errorf("通知规则 '%s' 的 send_when.regex 正则无效: %w", ruleID, err)
+			}
+		}
+	}
 	return nil
 }
 

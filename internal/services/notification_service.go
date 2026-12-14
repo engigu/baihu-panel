@@ -159,10 +159,16 @@ func (s *NotificationService) GetBindings() []models.NotifyBinding {
 // SaveBinding 保存事件绑定
 func (s *NotificationService) SaveBinding(binding *models.NotifyBinding) error {
 	if binding.ID == "" {
-		// 检查是否已经存在相同的绑定（避免重复点击导致多个记录）
+		// 检查是否已经存在相同的绑定（按来源与规则隔离，避免手工与应用托管相互覆盖）
 		var existing models.NotifyBinding
-		res := database.DB.Where("type = ? AND event = ? AND way_id = ? AND data_id = ?",
-			binding.Type, binding.Event, binding.WayID, binding.DataID).Limit(1).Find(&existing)
+		query := database.DB.Where("type = ? AND event = ? AND way_id = ? AND data_id = ?",
+			binding.Type, binding.Event, binding.WayID, binding.DataID)
+		if binding.Source == "app" {
+			query = query.Where("source = ? AND rule_id = ?", "app", binding.RuleID)
+		} else {
+			query = query.Where("source IS NULL OR source = '' OR source <> ?", "app")
+		}
+		res := query.Limit(1).Find(&existing)
 		if res.Error == nil && res.RowsAffected > 0 {
 			// 如果已存在且未删除，更新现有记录（特别是 Extra 字段）
 			existing.Extra = binding.Extra
@@ -179,12 +185,12 @@ func (s *NotificationService) SaveBinding(binding *models.NotifyBinding) error {
 	return database.DB.Save(binding).Error
 }
 
-// BatchSaveBindings 批量保存事件绑定
+// BatchSaveBindings 批量保存事件绑定（仅操作手工绑定，保留应用托管绑定）
 func (s *NotificationService) BatchSaveBindings(bindingType, dataID string, bindings []models.NotifyBinding) error {
 	return database.DB.Transaction(func(tx *gorm.DB) error {
-		// 如果指定了 dataID，先清理该对象的所有现有绑定
+		// 如果指定了 dataID，先清理该对象的手工绑定，保留 source='app' 的应用托管绑定
 		if dataID != "" {
-			if err := tx.Where("type = ? AND data_id = ?", bindingType, dataID).Delete(&models.NotifyBinding{}).Error; err != nil {
+			if err := tx.Where("type = ? AND data_id = ? AND (source IS NULL OR source = '' OR source <> ?)", bindingType, dataID, "app").Delete(&models.NotifyBinding{}).Error; err != nil {
 				return err
 			}
 		}
@@ -194,6 +200,11 @@ func (s *NotificationService) BatchSaveBindings(bindingType, dataID string, bind
 			bindings[i].ID = utils.GenerateID()
 			bindings[i].Type = bindingType
 			bindings[i].DataID = dataID
+			if bindings[i].Source == "" || bindings[i].Source == "app" {
+				bindings[i].Source = "manual"
+			}
+			bindings[i].AppID = ""
+			bindings[i].RuleID = ""
 			if err := tx.Create(&bindings[i]).Error; err != nil {
 				return err
 			}
@@ -679,9 +690,10 @@ func (s *NotificationService) handleEvent(bindingType string) eventbus.Handler {
 		}
 
 		var cleanLog string
+		var strippedLog string
 		if rawOutput != "" {
-			// cleanLog = stripAnsi(rawOutput)
 			cleanLog = rawOutput
+			strippedLog = stripAnsi(rawOutput)
 		}
 
 		channels := s.GetChannels()
@@ -690,17 +702,49 @@ func (s *NotificationService) handleEvent(bindingType string) eventbus.Handler {
 			channelMap[ch.ID] = ch
 		}
 
-		// 检查是否有至少一个启用的渠道能接收到该通知，避免没渠道启用时产生过滤日志
-		hasActiveChannel := false
-		for _, binding := range bindings {
-			if ch, ok := channelMap[binding.WayID]; ok && ch.Enabled {
-				hasActiveChannel = true
-				break
-			}
+		// 按渠道启用状态和规则级 send_when 条件过滤出实际需要下发的绑定
+		type resolvedBinding struct {
+			binding models.NotifyBinding
+			extra   models.BindingExtra
+			channel NotifyChannel
 		}
-		if !hasActiveChannel {
+		var activeBindings []resolvedBinding
+		for _, binding := range bindings {
+			ch, ok := channelMap[binding.WayID]
+			if !ok || !ch.Enabled {
+				continue
+			}
+			var extra models.BindingExtra
+			if binding.Extra != "" {
+				_ = json.Unmarshal([]byte(binding.Extra), &extra)
+			}
+			if extra.SendWhen != nil && strings.TrimSpace(extra.SendWhen.Regex) != "" {
+				field := strings.TrimSpace(extra.SendWhen.Field)
+				if field == "" || field == "log" {
+					re, err := regexp.Compile(extra.SendWhen.Regex)
+					if err != nil {
+						logger.Warnf("[Notify] 规则 %s send_when 正则编译失败: %v", binding.RuleID, err)
+						continue
+					}
+					if !re.MatchString(strippedLog) {
+						continue
+					}
+				} else {
+					continue
+				}
+			}
+			activeBindings = append(activeBindings, resolvedBinding{
+				binding: binding,
+				extra:   extra,
+				channel: ch,
+			})
+		}
+		if len(activeBindings) == 0 {
 			return
 		}
+
+		overriddenTitleByFilter := false
+		overriddenTextByFilter := false
 
 		// --- 注入全局通知匹配和过滤规则逻辑 ---
 		var filters []models.NotifyFilter
@@ -759,9 +803,11 @@ func (s *NotificationService) handleEvent(bindingType string) eventbus.Handler {
 						logger.Infof("[Notify] 规则 %s(%s) 匹配成功，已替换为自定义通知内容", filter.Name, filter.ID)
 						if filter.CustomTitle != "" {
 							title = s.parseTemplate(filter.CustomTitle, payload)
+							overriddenTitleByFilter = true
 						}
 						if filter.CustomText != "" {
 							text = s.parseTemplate(filter.CustomText, payload)
+							overriddenTextByFilter = true
 						}
 						
 						// 保存替换内容日志
@@ -783,20 +829,23 @@ func (s *NotificationService) handleEvent(bindingType string) eventbus.Handler {
 		}
 		// --- 过滤逻辑结束 ---
 
-		for _, binding := range bindings {
-			ch, ok := channelMap[binding.WayID]
-			if !ok || !ch.Enabled {
-				continue
+		for _, item := range activeBindings {
+			ch := item.channel
+			extra := item.extra
+
+			currentTitle := title
+			if !overriddenTitleByFilter && extra.TitleTemplate != "" {
+				currentTitle = s.parseTemplate(extra.TitleTemplate, payload)
+				if prefix != "" && currentTitle != "" {
+					currentTitle = fmt.Sprintf("%s %s", prefix, currentTitle)
+				}
 			}
 
-			// 克隆文本以便修改
 			currentText := text
-
-			// 解析额外配置
-			var extra models.BindingExtra
-			if binding.Extra != "" {
-				_ = json.Unmarshal([]byte(binding.Extra), &extra)
+			if !overriddenTextByFilter && extra.ContentTemplate != "" {
+				currentText = s.parseTemplate(extra.ContentTemplate, payload)
 			}
+
 			// 默认日志限制为 1000
 			if extra.LogLimit <= 0 {
 				extra.LogLimit = 1000
@@ -818,7 +867,7 @@ func (s *NotificationService) handleEvent(bindingType string) eventbus.Handler {
 				if !result.Success {
 					logger.Warnf("[Notify] 发送事件 %s 到渠道 %s(%s) 失败: %s", e.Type, channel.Name, channel.Type, result.Error)
 				}
-			}(ch, title, currentText)
+			}(ch, currentTitle, currentText)
 		}
 	}
 }

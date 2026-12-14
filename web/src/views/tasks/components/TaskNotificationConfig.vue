@@ -13,6 +13,7 @@ const props = defineProps<{
 }>()
 
 const notifyChannels = ref<NotifyChannel[]>([])
+const appBindings = ref<NotifyBinding[]>([])
 const notifyWayId = ref<string>('none')
 const notifyOnSuccess = ref(false)
 const notifyOnFailure = ref(false)
@@ -48,6 +49,7 @@ onMounted(async () => {
 })
 
 function resetConfig() {
+  appBindings.value = []
   notifyWayId.value = 'none'
   notifyOnSuccess.value = false
   notifyOnFailure.value = false
@@ -65,8 +67,9 @@ async function loadConfig(taskId?: string) {
 
   try {
     const allBindings = await api.notify.getBindings()
-    // 过滤出该任务的所有绑定
-    const taskBindings = allBindings.filter(b => b.data_id === taskId && b.type === 'task')
+    // 区分应用托管绑定与用户手工绑定，互相隔离展示
+    appBindings.value = allBindings.filter(b => b.data_id === taskId && b.type === 'task' && b.source === 'app')
+    const taskBindings = allBindings.filter(b => b.data_id === taskId && b.type === 'task' && b.source !== 'app')
 
     if (taskBindings.length > 0 && taskBindings[0]) {
       notifyWayId.value = taskBindings[0].way_id || 'none'
@@ -158,6 +161,28 @@ defineExpose({
     </div>
 
     <div class="grid gap-5 pl-3 border-l border-muted">
+      <!-- 应用托管通知规则（只读展示，与应用更新同步维护） -->
+      <div v-if="appBindings.length > 0" class="grid grid-cols-1 sm:grid-cols-4 items-start gap-3">
+        <Label class="sm:text-right text-xs text-foreground/70 uppercase tracking-wider font-bold pt-2">应用托管</Label>
+        <div class="sm:col-span-3 space-y-2">
+          <div class="p-3 rounded-xl bg-primary/5 border border-primary/20 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-foreground">已由应用 Manifest 托管 {{ appBindings.length }} 条规则</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium">与手工配置隔离</span>
+            </div>
+            <div class="space-y-1">
+              <div v-for="ab in appBindings" :key="ab.id" class="text-[11px] text-muted-foreground flex flex-wrap items-center gap-1.5">
+                <span class="font-mono text-foreground">{{ ab.rule_id || ab.id }}</span>
+                <span>•</span>
+                <span>{{ ab.event }}</span>
+                <span>→</span>
+                <span class="text-foreground">{{ notifyChannels.find(c => c.id === ab.way_id)?.name || ab.way_id }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 通知渠道 (通栏左文右控卡片) -->
       <div class="grid grid-cols-1 sm:grid-cols-4 items-start gap-3">
         <Label class="sm:text-right text-xs text-foreground/70 uppercase tracking-wider font-bold pt-2.5">通知渠道</Label>

@@ -45,8 +45,9 @@ type CleanConfig struct {
 
 // CommonConfig 通用运行策略
 type CommonConfig struct {
-	Concurrency int  `json:"task_concurrency"` // 0: disable concurrency, 1: enable concurrency
-	AllEnvs     bool `json:"task_all_envs"`    // 开启则注入全部环境变量
+	Concurrency    int    `json:"task_concurrency"`           // 0: disable concurrency, 1: enable concurrency
+	AllEnvs        bool   `json:"task_all_envs"`              // 开启则注入全部环境变量
+	ManifestTaskID string `json:"manifest_task_id,omitempty"` // 声明式应用子任务对应的 Manifest task_id
 }
 
 // AgentSyncMapping 单个目录或文件映射
@@ -207,6 +208,7 @@ type AppTaskConfig struct {
 	Status          string               `json:"status,omitempty"`
 	Template        *AppTemplateConfig   `json:"template,omitempty"`
 	EnvValues       map[string]string    `json:"env_values,omitempty"`
+	NotifySlots     map[string]string    `json:"notify_slots,omitempty"`      // 通知槽位到渠道 ID 映射 (slot_id -> way_id)
 	BuildOpts       *AppBuildOpts        `json:"build_opts,omitempty"`
 	Schedule        string               `json:"schedule,omitempty"`
 	ScheduleOpts    *TaskScheduleOpts    `json:"schedule_opts,omitempty"`

@@ -82,6 +82,7 @@ func runApply(args []string) {
 	var noLock bool
 	var sourcePath string
 	var refreshManifest bool
+	var notifySlotFlags repeatFlags
 
 	fs.StringVar(&scenario, "scenario", "", "指定激活的应用场景模板 ID")
 	fs.BoolVar(&skipSetup, "skip-setup", false, "跳过前置环境检测与依赖安装步骤")
@@ -89,6 +90,7 @@ func runApply(args []string) {
 	fs.BoolVar(&forceSetup, "force-setup", false, "强制重新执行依赖安装与编译（跳过 check 探活）")
 	fs.BoolVar(&overwriteEnv, "overwrite-env", false, "是否覆盖已有同名环境变量")
 	fs.StringVar(&overwriteTaskStr, "overwrite-task", "", "是否覆盖并同步更新受控任务 (true/false)")
+	fs.Var(&notifySlotFlags, "notify-slot", "配置通知槽位映射，格式 slot_id=way_id，可重复传入")
 	// 内部选项：定时调和路径由调度器持有 per-app 锁，子进程不得重复加锁（否则父子互等自锁）
 	fs.BoolVar(&noLock, "no-lock", false, "跳过 per-app 互斥锁（仅供调度器调和路径内部使用）")
 	// 内部选项：调和落库时保留已保存更新源（URL/本地路径），避免临时清单快照路径覆盖 manifest_path
@@ -128,8 +130,21 @@ func runApply(args []string) {
 		autoFreezeSync = freezeSync
 	}
 
+	notifySlots := make(map[string]string)
+	for _, pair := range notifySlotFlags {
+		k, v, found := strings.Cut(pair, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !found || k == "" || v == "" {
+			fmt.Fprintf(os.Stderr, "错误: --notify-slot 参数格式应为 slot_id=way_id（收到 %q）\n", pair)
+			os.Exit(1)
+		}
+		notifySlots[k] = v
+	}
+
 	opts := app.ApplyOptions{
 		ScenarioID:        scenario,
+		NotifySlots:       notifySlots,
 		SkipSetup:         skipSetup,
 		SkipSync:          skipSync || autoFreezeSync,
 		ForceSetup:        forceSetup,
@@ -498,7 +513,7 @@ func normalizeArgs(args []string) []string {
 		if len(arg) > 0 && arg[0] == '-' {
 			flags = append(flags, arg)
 			// 如果是非布尔选项 (如 --scenario val / --overwrite-task val / --env KEY=VALUE / --source-path val)，连同下一个值一起存入 flags
-			isValuedFlag := arg == "--scenario" || arg == "-scenario" || arg == "--overwrite-task" || arg == "-overwrite-task" || arg == "--env" || arg == "-env" || arg == "--source-path" || arg == "-source-path"
+			isValuedFlag := arg == "--scenario" || arg == "-scenario" || arg == "--overwrite-task" || arg == "-overwrite-task" || arg == "--env" || arg == "-env" || arg == "--source-path" || arg == "-source-path" || arg == "--notify-slot" || arg == "-notify-slot"
 			if isValuedFlag && !strings.Contains(arg, "=") && i+1 < len(args) && len(args[i+1]) > 0 && args[i+1][0] != '-' {
 				i++
 				flags = append(flags, args[i])

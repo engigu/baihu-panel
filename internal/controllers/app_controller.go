@@ -111,6 +111,7 @@ type ApplyAppRequest struct {
 	RawYAML       string            `json:"raw_yaml"`
 	ScenarioID    string            `json:"scenario_id"`
 	EnvValues     map[string]string `json:"env_values"`
+	NotifySlots   map[string]string `json:"notify_slots"`
 	SkipSetup       bool              `json:"skip_setup"`
 	SkipSync        bool              `json:"skip_sync"`
 	ForceSetup      bool              `json:"force_setup"`
@@ -203,6 +204,7 @@ func (ac *AppController) ApplyApp(c *gin.Context) {
 	opts := app.ApplyOptions{
 		ScenarioID:    req.ScenarioID,
 		EnvValues:     req.EnvValues,
+		NotifySlots:   req.NotifySlots,
 		SkipSetup:     req.SkipSetup,
 		SkipSync:      req.SkipSync,
 		ForceSetup:    req.ForceSetup,
@@ -736,6 +738,33 @@ func (ac *AppController) SetAppAutoUpdate(c *gin.Context) {
 	utils.Success(c, gin.H{
 		"app":         dto,
 		"auto_update": dto.AutoUpdate,
+	})
+}
+
+// UpdateNotifySlots 更新已安装应用的通知槽位渠道映射
+func (ac *AppController) UpdateNotifySlots(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		utils.BadRequest(c, "应用 ID 不能为空")
+		return
+	}
+
+	var req struct {
+		NotifySlots map[string]string `json:"notify_slots"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "参数解析失败: "+err.Error())
+		return
+	}
+
+	if err := ac.appService.UpdateNotifySlots(id, req.NotifySlots); err != nil {
+		utils.BadRequest(c, "更新应用通知配置失败: "+err.Error())
+		return
+	}
+
+	utils.Success(c, gin.H{
+		"id":           id,
+		"notify_slots": req.NotifySlots,
 	})
 }
 

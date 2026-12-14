@@ -1,6 +1,10 @@
 package services
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -333,5 +337,175 @@ func TestOutputLooksLikeMissingEnv(t *testing.T) {
 		if outputLooksLikeMissingEnv(out) {
 			t.Errorf("不应命中缺失变量特征但命中: %q", out)
 		}
+	}
+}
+
+func TestBatchSaveBindings_IsolateAppBindings(t *testing.T) {
+	setupTestDB(t)
+	svc := NewNotificationService()
+
+	// 写入应用托管绑定与原有手工绑定
+	database.DB.Create(&models.NotifyBinding{
+		ID:     "b_app_1",
+		Type:   constant.BindingTypeTask,
+		Event:  constant.EventTaskSuccess,
+		WayID:  "way_1",
+		DataID: "task_1",
+		Source: "app",
+		AppID:  "app_1",
+		RuleID: "rule_1",
+	})
+	database.DB.Create(&models.NotifyBinding{
+		ID:     "b_manual_old",
+		Type:   constant.BindingTypeTask,
+		Event:  constant.EventTaskFailed,
+		WayID:  "way_2",
+		DataID: "task_1",
+		Source: "manual",
+	})
+
+	// 批量保存新的手工绑定
+	err := svc.BatchSaveBindings(constant.BindingTypeTask, "task_1", []models.NotifyBinding{
+		{
+			Event: constant.EventTaskTimeout,
+			WayID: "way_3",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BatchSaveBindings 失败: %v", err)
+	}
+
+	var all []models.NotifyBinding
+	database.DB.Where("data_id = ?", "task_1").Find(&all)
+	if len(all) != 2 {
+		t.Fatalf("期望保留应用托管绑定并更新手工绑定共 2 条，实际: %d", len(all))
+	}
+
+	var appCount, manualCount int
+	for _, b := range all {
+		if b.Source == "app" && b.ID == "b_app_1" {
+			appCount++
+		} else if b.Source == "manual" && b.Event == constant.EventTaskTimeout {
+			manualCount++
+		}
+	}
+	if appCount != 1 || manualCount != 1 {
+		t.Fatalf("隔离结果异常: appCount=%d, manualCount=%d, all=%+v", appCount, manualCount, all)
+	}
+}
+
+func TestHandleEvent_SendWhenAndRuleTemplate(t *testing.T) {
+	setupTestDB(t)
+
+	var mu sync.Mutex
+	var received []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		received = append(received, string(raw))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	enabledVal := true
+	cfgJSON, _ := json.Marshal(map[string]string{
+		"webhook": srv.URL,
+	})
+	database.DB.Create(&models.NotifyWay{
+		ID:      "way_rule",
+		Name:    "规则渠道",
+		Type:    messenger.ChannelCustom,
+		Config:  models.BigText(cfgJSON),
+		Enabled: &enabledVal,
+	})
+	database.DB.Create(&models.NotifyWay{
+		ID:      "way_manual",
+		Name:    "手工渠道",
+		Type:    messenger.ChannelCustom,
+		Config:  models.BigText(cfgJSON),
+		Enabled: &enabledVal,
+	})
+
+	extraBytes, _ := json.Marshal(models.BindingExtra{
+		SendWhen: &models.NotifySendCondition{
+			Field: "log",
+			Regex: `(?m)^\[BHP_VAR\] should_notify=1$`,
+		},
+		TitleTemplate:   "条件提醒",
+		ContentTemplate: "提醒内容: {{notice_text}}",
+	})
+
+	database.DB.Create(&models.NotifyBinding{
+		ID:     "b_app_cond",
+		Type:   constant.BindingTypeTask,
+		Event:  constant.EventTaskSuccess,
+		WayID:  "way_rule",
+		DataID: "t_cond",
+		Source: "app",
+		AppID:  "app_1",
+		RuleID: "conditional-reminder",
+		Extra:  models.BigText(extraBytes),
+	})
+
+	svc := NewNotificationService()
+	handler := svc.handleEvent(constant.BindingTypeTask)
+
+	var sentMu sync.Mutex
+	var sentTitles []string
+	eventbus.DefaultBus.Subscribe(constant.EventNotifySent, func(ev eventbus.Event) {
+		if p, ok := ev.Payload.(map[string]interface{}); ok {
+			if tStr, ok := p["title"].(string); ok {
+				sentMu.Lock()
+				sentTitles = append(sentTitles, tStr)
+				sentMu.Unlock()
+			}
+		}
+	})
+
+	// 1. 未命中 send_when：不发送
+	handler(eventbus.Event{
+		Type: constant.EventTaskSuccess,
+		Payload: map[string]interface{}{
+			"task_id":    "t_cond",
+			"task_name":  "巡检",
+			"start_time": "2026-12-14 08:00:00",
+			"duration":   int64(100),
+			"output":     "[BHP_VAR] should_notify=0\n[BHP_VAR] notice_text=无需提醒",
+		},
+	})
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	if len(received) != 0 {
+		t.Fatalf("未命中 send_when 时不应发送通知，实际收到 %d 条", len(received))
+	}
+	mu.Unlock()
+
+	// 2. 命中 send_when（带 ANSI 颜色码）：发送且使用规则级标题和正文模板
+	handler(eventbus.Event{
+		Type: constant.EventTaskSuccess,
+		Payload: map[string]interface{}{
+			"task_id":    "t_cond",
+			"task_name":  "巡检",
+			"start_time": "2026-12-14 08:05:00",
+			"duration":   int64(120),
+			"output":     "\x1b[32m[BHP_VAR] should_notify=1\x1b[0m\n[BHP_VAR] notice_text=余额不足请充值",
+		},
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 1 {
+		t.Fatalf("命中 send_when 时应发送 1 条通知，实际收到 %d 条", len(received))
+	}
+	if received[0] != "提醒内容: 余额不足请充值" {
+		t.Fatalf("规则正文模板渲染结果不符合预期: %q", received[0])
+	}
+	sentMu.Lock()
+	defer sentMu.Unlock()
+	if len(sentTitles) != 1 || sentTitles[0] != "[白虎面板] 条件提醒" {
+		t.Fatalf("规则标题模板渲染结果不符合预期: %+v", sentTitles)
 	}
 }

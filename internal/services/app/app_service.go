@@ -34,6 +34,7 @@ type AppDTO struct {
 	ManifestPath    string                    `json:"manifest_path,omitempty"`
 	ManifestRaw     string                    `json:"manifest_raw,omitempty"`
 	Template        *models.AppTemplateConfig `json:"template,omitempty"`
+	NotifySlots     map[string]string         `json:"notify_slots,omitempty"`
 	Previous        *AppPreviousInfo          `json:"previous,omitempty"`    // 回滚快照信息（指向当前版本时不返回）
 	AutoUpdate      bool                      `json:"auto_update,omitempty"` // 自动更新开关（P3，默认关）
 	TasksCount      int                       `json:"tasks_count"`
@@ -201,6 +202,9 @@ func (s *AppService) buildAppDTOFromTask(task *models.Task, taskCount int) *AppD
 		if appCfg.Template != nil {
 			dto.Template = appCfg.Template
 		}
+		if len(appCfg.NotifySlots) > 0 {
+			dto.NotifySlots = appCfg.NotifySlots
+		}
 		// 快照指向当前版本（版本与清单原文均一致）时回滚为无意义操作，不对外暴露
 		if appCfg.Previous != nil && appCfg.Previous.ManifestRaw != "" &&
 			(appCfg.Previous.Version != appCfg.Version || appCfg.Previous.ManifestRaw != appCfg.ManifestRaw) {
@@ -302,6 +306,7 @@ func CleanAppTaskAndData(masterTask *models.Task, opts AppRemoveOptions, out io.
 
 	// 2. 清理主应用任务关联关系与主记录
 	database.DB.Where("type = ? AND data_id = ?", constant.BindingTypeTask, masterTask.ID).Delete(&models.NotifyBinding{})
+	database.DB.Where("source = ? AND app_id = ?", "app", masterTask.ID).Delete(&models.NotifyBinding{})
 	relation.DataRelation.CleanRelations(masterTask.ID, constant.RelationTypeTaskTag)
 	relation.DataRelation.CleanRelations(masterTask.ID, constant.RelationTypeTaskEnv)
 	database.DB.Unscoped().Where("id = ?", masterTask.ID).Delete(&models.Task{})
@@ -534,6 +539,53 @@ func (s *AppService) SwitchScenario(appID string, scenarioID string, out io.Writ
 
 	_, err = DefaultApplier.Apply(manifest, []byte(appDTO.ManifestRaw), opts)
 	return err
+}
+
+// UpdateNotifySlots 更新已安装应用的通知槽位映射并重新编排受控任务通知绑定
+func (s *AppService) UpdateNotifySlots(appID string, notifySlots map[string]string) error {
+	masterTask, appCfg, err := loadAppTask(appID)
+	if err != nil {
+		return err
+	}
+
+	lock, lockErr := LockAppUpdate(masterTask.ID, 2*time.Minute)
+	if lockErr != nil {
+		return fmt.Errorf("应用正在更新或执行中，请稍后再试: %w", lockErr)
+	}
+	defer ReleaseAppLock(lock)
+
+	// 锁内重新读取最新配置
+	var latestTask models.Task
+	if err := database.DB.Where("id = ? AND type = ?", masterTask.ID, constant.TaskTypeApp).First(&latestTask).Error; err != nil {
+		return fmt.Errorf("未找到应用: %s", appID)
+	}
+	appCfg = latestTask.GetAppConfig()
+	if appCfg == nil || appCfg.ManifestRaw == "" {
+		return fmt.Errorf("应用缺少 Manifest 定义，无法更新通知配置")
+	}
+
+	manifest, err := ParseManifestFromYAML([]byte(appCfg.ManifestRaw))
+	if err != nil {
+		return fmt.Errorf("解析应用定义失败: %w", err)
+	}
+
+	sanitizedSlots := make(map[string]string)
+	for k, v := range notifySlots {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" && v != "none" {
+			sanitizedSlots[k] = v
+		}
+	}
+
+	appCfg.NotifySlots = sanitizedSlots
+	unified := latestTask.GetUnifiedConfig()
+	unified.App = appCfg
+	if err := database.DB.Model(&latestTask).Update("unified_config", unified.ToJSON()).Error; err != nil {
+		return err
+	}
+
+	return DefaultApplier.orchestrateNotifications(manifest, latestTask.ID, sanitizedSlots, nil)
 }
 
 // SetAppAutoUpdate 开/关应用自动更新（P3，design/app-update-proposal.md §10，三端一致由服务端组装）。

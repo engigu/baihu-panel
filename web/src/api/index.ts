@@ -628,7 +628,8 @@ export const api = {
     },
     marketplace: () => request<{ source: string; apps: MarketplaceApp[] }>('/apps/store'),
     updates: () => request<{ updates: AppUpdateInfo[]; updatable_count: number; checked_at: string }>('/apps/updates'),
-    setAutoUpdate: (id: string, enabled: boolean) => request<{ app: AppItem; auto_update: boolean }>(`/apps/${id}/auto-update`, { method: 'POST', body: JSON.stringify({ enabled }) })
+    setAutoUpdate: (id: string, enabled: boolean) => request<{ app: AppItem; auto_update: boolean }>(`/apps/${id}/auto-update`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+    updateNotifySlots: (id: string, notify_slots: Record<string, string>) => request<{ id: string; notify_slots: Record<string, string> }>(`/apps/${id}/notify-slots`, { method: 'PUT', body: JSON.stringify({ notify_slots }) })
   }
 }
 
@@ -650,6 +651,7 @@ export interface AppItem {
   updated_at: string
   previous?: AppPreviousInfo
   auto_update?: boolean
+  notify_slots?: Record<string, string>
 }
 
 // 回滚快照展示信息（design/app-update-proposal.md §8，单快照回滚）
@@ -678,6 +680,32 @@ export interface AppScenarioSchema {
   tasks?: Record<string, { enabled?: boolean; cron?: string }>
 }
 
+export interface AppNotifySlotSchema {
+  id: string
+  label?: string
+  description?: string
+  required?: boolean
+}
+
+export interface AppNotifyRuleSchema {
+  id: string
+  task_id: string
+  slot: string
+  events: string[]
+  send_when?: { field?: string; regex?: string }
+  title_template?: string
+  content_template?: string
+  enable_log?: boolean
+  log_limit?: number
+  variables?: string[]
+}
+
+export interface AppNotificationsSchema {
+  schema_version?: number
+  slots?: AppNotifySlotSchema[]
+  rules?: AppNotifyRuleSchema[]
+}
+
 export interface AppManifestSchema {
   spec_version: string
   id: string
@@ -691,6 +719,7 @@ export interface AppManifestSchema {
   env_schema?: AppEnvItemSchema[]
   scenarios?: AppScenarioSchema[]
   tasks?: Array<{ id: string; name: string; command: string; default_cron: string; enabled: boolean }>
+  notifications?: AppNotificationsSchema
 }
 
 export interface AppDetailResponse {
@@ -750,6 +779,8 @@ export interface MarketplaceApp {
   } | null
   current_scenario?: string
   env_values?: Record<string, string>
+  notify_slots?: Record<string, string>
+  notifications?: AppNotificationsSchema
   template?: {
     tag?: string
     languages?: Array<{ name: string; version: string }>
@@ -761,6 +792,8 @@ export interface ApplyAppPayload {
   raw_yaml?: string
   scenario_id?: string
   env_values?: Record<string, string>
+  notify_slots?: Record<string, string>
+  notifications?: AppNotificationsSchema
   skip_setup?: boolean
   skip_sync?: boolean
   force_setup?: boolean
@@ -1112,6 +1145,9 @@ export interface NotifyBinding {
   event: string
   way_id: string
   data_id: string
+  source?: string
+  app_id?: string
+  rule_id?: string
   extra?: string
   created_at?: string
   updated_at?: string

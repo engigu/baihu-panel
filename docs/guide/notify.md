@@ -162,6 +162,61 @@ graph TD
 
 ---
 
+### 进阶：应用声明式通知与条件推送 (Issue #244)
+
+对于通过 `app.yaml` 部署的声明式应用，可在 Manifest 中声明 `notifications` 配置，由面板在安装、更新、回滚与场景切换时自动编排任务通知绑定，并与用户的手工通知绑定隔离。
+
+#### 1. `app.yaml` 声明语法
+
+```yaml
+notifications:
+  schema_version: 1
+
+  # 逻辑通知槽位（不保存实际渠道 ID 或凭据）
+  slots:
+    - id: default
+      label: 默认通知渠道
+      description: 用于接收应用内任务提醒
+      required: true
+
+  # 通知规则（关联 Manifest 中的 task_id）
+  rules:
+    - id: conditional-reminder
+      task_id: periodic-check
+      slot: default
+      events:
+        - task_success
+      send_when:
+        field: log
+        regex: '(?m)^\[BHP_VAR\] should_notify=1$'
+      title_template: 条件提醒
+      content_template: '{{notice_text}}'
+      enable_log: false
+      log_limit: 1000
+      variables:
+        - notice_text
+```
+
+#### 2. 字段说明
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `slots[].id` / `label` / `required` | 逻辑槽位标识、表单显示名称及是否必填。实际渠道 ID 保存在应用实例配置中，不在清单硬编码。 |
+| `rules[].task_id` | 关联 `tasks` 中声明的稳定任务 `id`（即使任务重命名也不影响关联）。 |
+| `rules[].slot` | 引用 `slots` 中声明的槽位 `id`。 |
+| `rules[].events` | 触发事件，支持 `task_success`、`task_failed`、`task_timeout`。 |
+| `rules[].send_when` | 可选发送条件。`field` 当前支持 `log`，`regex` 使用 Go RE2 正则对去除 ANSI 转义码后的任务日志进行匹配；未命中时跳过该规则，不影响同任务其他绑定。 |
+| `rules[].title_template` / `content_template` | 可选规则级标题与正文模板，支持引用 `[BHP_VAR]`、`[BHP_JSON]` 等提取的自定义变量及内置变量；标题自动拼接全局通知前缀。 |
+| `rules[].enable_log` / `log_limit` | 是否附加运行日志及末尾截取字数（默认 `1000`）。 |
+
+#### 3. 隔离与生命周期行为
+
+- **渠道映射持久化**：安装或更新时为槽位选择的渠道映射保存在应用主配置中，应用更新、回滚、场景切换和重建后自动保留。
+- **手工绑定隔离**：应用托管的通知绑定在任务编辑页以只读方式展示，用户修改手工通知配置不会覆盖应用规则，应用更新也不会删除或覆盖用户的手工绑定。
+- **命令行配置**：通过 CLI 部署时可使用 `--notify-slot slot_id=way_id` 指定槽位映射，例如 `baihu app apply ./app.yaml --notify-slot default=ch_xxx`。
+
+---
+
 ### 路径二：脚本手动调用 (内置助手库 - 推荐)
 
 baihu-panel提供了一套**零配置**的内建助手库（Built-in SDK），支持 Python 和 Node.js。除了支持极简的消息通知投递外，它还支持管理面板的**环境变量**与**定时任务控制**。

@@ -397,6 +397,30 @@ func manifestSignature(m *AppManifest) string {
 	b.WriteString("tasks:" + strings.Join(taskParts, ","))
 	b.WriteString("|envs:" + strings.Join(envParts, ","))
 	b.WriteString("|scenarios:" + strings.Join(scenarioParts, ","))
+
+	if m.Notifications != nil {
+		slotParts := make([]string, 0, len(m.Notifications.Slots))
+		for _, s := range m.Notifications.Slots {
+			slotParts = append(slotParts, fmt.Sprintf("%s:%v", s.ID, s.Required))
+		}
+		sort.Strings(slotParts)
+
+		ruleParts := make([]string, 0, len(m.Notifications.Rules))
+		for _, r := range m.Notifications.Rules {
+			evts := append([]string(nil), r.Events...)
+			sort.Strings(evts)
+			sw := ""
+			if r.SendWhen != nil {
+				sw = r.SendWhen.Field + ":" + r.SendWhen.Regex
+			}
+			ruleParts = append(ruleParts, fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s",
+				r.ID, r.TaskID, r.Slot, strings.Join(evts, "+"), sw, r.TitleTemplate, r.ContentTemplate))
+		}
+		sort.Strings(ruleParts)
+		b.WriteString("|notify_slots:" + strings.Join(slotParts, ","))
+		b.WriteString("|notify_rules:" + strings.Join(ruleParts, ","))
+	}
+
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:8])
 }
@@ -853,6 +877,7 @@ func (s *AppService) assembleUpdateApplyOptions(appCfg *models.AppTaskConfig, ma
 		RetryInterval:   masterTask.RetryInterval,
 		CleanConfig:     masterTask.CleanConfig,
 		EnvValues:       mergedEnvs,
+		NotifySlots:     appCfg.NotifySlots,
 		OverwriteEnv:    false,
 		KeepEnvValues:   true, // 更新路径：绝不覆盖用户已填环境变量值，清单级 overwrite_env 声明一并忽略
 		OverwriteTask:   overwriteTask,

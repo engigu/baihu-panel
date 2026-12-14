@@ -10,8 +10,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Eye, EyeOff, Loader2, Terminal, CheckCircle2, Check, AlertCircle, AlertTriangle, Sparkles, Package, ExternalLink, ChevronDown, ChevronRight, Maximize2, Minimize2, X, FileCode, Info } from 'lucide-vue-next'
-import { api, type MarketplaceApp, type AppEnvItemSchema, type AppScenarioSchema, type ApplyAppPayload, type Task } from '@/api'
+import { Eye, EyeOff, Loader2, Terminal, CheckCircle2, Check, AlertCircle, AlertTriangle, Sparkles, Package, ExternalLink, ChevronDown, ChevronRight, Maximize2, Minimize2, X, FileCode, Info, Bell } from 'lucide-vue-next'
+import { api, type MarketplaceApp, type AppEnvItemSchema, type AppScenarioSchema, type AppNotifySlotSchema, type ApplyAppPayload, type Task, type NotifyChannel } from '@/api'
 import { toast } from 'vue-sonner'
 import TaskNotificationConfig from '@/views/tasks/components/TaskNotificationConfig.vue'
 import TaskAdvancedConfig from '@/views/tasks/components/TaskAdvancedConfig.vue'
@@ -27,6 +27,9 @@ onMounted(async () => {
   try {
     const publicSite = await api.settings.getPublicSite()
     demoMode.value = publicSite.demo_mode || false
+  } catch {}
+  try {
+    notifyChannels.value = await api.notify.getChannels()
   } catch {}
 })
 
@@ -59,6 +62,9 @@ const envForm = ref<Record<string, any>>({})
 const appTag = ref('')
 const selectedLangs = ref<LangConfig[]>([])
 const showSecrets = ref<Record<string, boolean>>({})
+const notifyChannels = ref<NotifyChannel[]>([])
+const notifySlotForm = ref<Record<string, string>>({})
+const loadedAppNotifySlots = ref<AppNotifySlotSchema[]>([])
 
 // 高级选项
 const showAdvanced = ref(true)
@@ -122,6 +128,14 @@ const envSchemaList = computed<AppEnvItemSchema[]>(() => {
   return []
 })
 
+// 动态通知槽位列表
+const notifySlotList = computed<AppNotifySlotSchema[]>(() => {
+  if (props.targetApp?.notifications?.slots && props.targetApp.notifications.slots.length > 0) {
+    return props.targetApp.notifications.slots
+  }
+  return loadedAppNotifySlots.value
+})
+
 const imageLoadError = ref(false)
 
 // 初始化与回显表单数据
@@ -130,6 +144,8 @@ function initDialogData() {
   deploySuccess.value = false
   deployError.value = ''
   envForm.value = {}
+  notifySlotForm.value = {}
+  loadedAppNotifySlots.value = []
   showSecrets.value = {}
   imageLoadError.value = false
   isFullscreenLog.value = false
@@ -293,6 +309,32 @@ function initDialogData() {
       notificationConfigRef.value?.loadConfig(taskIdToLoad)
     }, 50)
   }
+
+  // 回显已保存的通知槽位映射
+  let savedNotifySlots: Record<string, string> = {}
+  if (taskVal?.unified_config) {
+    try {
+      const unified = JSON.parse(taskVal.unified_config)
+      if (unified.app?.notify_slots) {
+        savedNotifySlots = unified.app.notify_slots
+      }
+    } catch {}
+  } else if (app?.notify_slots) {
+    savedNotifySlots = app.notify_slots
+  }
+  for (const slot of app?.notifications?.slots || []) {
+    notifySlotForm.value[slot.id] = savedNotifySlots[slot.id] || 'none'
+  }
+  if (isEditMode && taskVal?.id && (!app?.notifications?.slots || app.notifications.slots.length === 0)) {
+    api.apps.get(taskVal.id).then((detail) => {
+      const slots = detail.manifest?.notifications?.slots || []
+      loadedAppNotifySlots.value = slots
+      const remoteSaved = detail.app?.notify_slots || savedNotifySlots
+      for (const slot of slots) {
+        notifySlotForm.value[slot.id] = remoteSaved[slot.id] || 'none'
+      }
+    }).catch(() => {})
+  }
 }
 
 // 统一监听弹窗开启与外部数据变更，调用 initDialogData
@@ -353,6 +395,15 @@ async function startDeployProcess() {
     toast.error('请填写定时规则 (Cron表达式)')
     return
   }
+  for (const slot of notifySlotList.value) {
+    if (slot.required) {
+      const chosen = notifySlotForm.value[slot.id]
+      if (!chosen || chosen === 'none') {
+        toast.error(`请为必填通知槽位「${slot.label || slot.id}」选择通知渠道`)
+        return
+      }
+    }
+  }
   if (props.mode === 'edit_task') {
     const taskId = props.task?.id || props.targetApp?.id
     if (!taskId) return
@@ -409,6 +460,13 @@ async function startDeployProcess() {
         languages: selectedLangs.value.filter(l => l.name && l.version).map(l => ({ name: l.name, version: l.version }))
       }
       await api.tasks.update(taskId, updatePayload)
+      if (notifySlotList.value.length > 0) {
+        const cleanSlots: Record<string, string> = {}
+        for (const [k, v] of Object.entries(notifySlotForm.value)) {
+          if (v && v !== 'none') cleanSlots[k] = v
+        }
+        await api.apps.updateNotifySlots(taskId, cleanSlots)
+      }
       if (notificationConfigRef.value) {
         await notificationConfigRef.value.saveConfig(taskId)
       }
@@ -487,9 +545,17 @@ async function executeDeploy() {
     }
   }
 
+  const formattedNotifySlots: Record<string, string> = {}
+  for (const [k, v] of Object.entries(notifySlotForm.value)) {
+    if (v && v !== 'none') {
+      formattedNotifySlots[k] = v
+    }
+  }
+
   const payload: ApplyAppPayload = {
     scenario_id: selectedScenario.value || undefined,
     env_values: Object.keys(formattedEnvs).length > 0 ? formattedEnvs : undefined,
+    notify_slots: Object.keys(formattedNotifySlots).length > 0 ? formattedNotifySlots : undefined,
     force_setup: forceSetup.value,
     skip_setup: skipSetup.value,
     skip_sync: skipSync.value,
@@ -877,6 +943,51 @@ async function executeDeploy() {
 
               <p v-if="schema.description" class="text-[11px] text-muted-foreground">
                 {{ schema.description }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 声明式通知渠道槽位 (Notify Slots) -->
+        <div v-if="notifySlotList.length > 0" class="space-y-3">
+          <div class="border-t border-border/50 pt-4 flex items-center justify-between">
+            <Label class="text-xs font-semibold flex items-center gap-1.5">
+              <Bell class="w-3.5 h-3.5 text-primary" />
+              应用通知渠道 (Notify Slots)
+            </Label>
+            <span class="text-[11px] text-muted-foreground">为应用声明的通知槽位绑定实际推送渠道</span>
+          </div>
+
+          <div class="space-y-3">
+            <div
+              v-for="slot in notifySlotList"
+              :key="slot.id"
+              class="space-y-1.5 bg-muted/20 p-3 rounded-lg border border-border/40"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <Label class="text-xs font-medium shrink-0">
+                    {{ slot.label || slot.id }}
+                    <span v-if="slot.required" class="text-destructive text-xs">*</span>
+                  </Label>
+                  <span class="text-[10px] font-mono text-muted-foreground">({{ slot.id }})</span>
+                </div>
+              </div>
+
+              <Select v-model="notifySlotForm[slot.id]">
+                <SelectTrigger class="text-xs h-9 bg-background">
+                  <SelectValue placeholder="选择通知渠道..." />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none" class="text-xs">暂不配置</SelectItem>
+                  <SelectItem v-for="ch in notifyChannels" :key="ch.id" :value="ch.id" class="text-xs">
+                    {{ ch.name }} ({{ ch.type }})
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+
+              <p v-if="slot.description" class="text-[11px] text-muted-foreground">
+                {{ slot.description }}
               </p>
             </div>
           </div>
