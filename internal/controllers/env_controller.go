@@ -69,6 +69,15 @@ func (ec *EnvController) CreateEnvVar(c *gin.Context) {
 		req.Type = constant.EnvTypeNormal
 	}
 
+	if ec.envService.HasCrossTypeConflict(req.Name, req.Type, "") {
+		conflictType := "机密"
+		if req.Type == constant.EnvTypeSecret {
+			conflictType = "普通"
+		}
+		utils.Error(c, 409, "已存在同名的"+conflictType+"变量，不允许跨类型重复")
+		return
+	}
+
 	hidden := true
 	if req.Hidden != nil {
 		hidden = *req.Hidden
@@ -265,10 +274,32 @@ func (ec *EnvController) UpdateEnvVar(c *gin.Context) {
 		req.Type = constant.EnvTypeNormal
 	}
 
+	if ec.envService.HasCrossTypeConflict(req.Name, req.Type, "") {
+		conflictType := "机密"
+		if req.Type == constant.EnvTypeSecret {
+			conflictType = "普通"
+		}
+		utils.Error(c, 409, "已存在同名的"+conflictType+"变量，不允许跨类型重复")
+		return
+	}
+
 	// 对于更新，获取现有数据
 	existing := ec.envService.GetEnvVarByID(id)
 	if existing == nil {
 		utils.NotFound(c, "环境变量不存在")
+		return
+	}
+
+	targetName := req.Name
+	if targetName == "" {
+		targetName = existing.Name
+	}
+	if ec.envService.HasCrossTypeConflict(targetName, req.Type, id) {
+		conflictType := "机密"
+		if req.Type == constant.EnvTypeSecret {
+			conflictType = "普通"
+		}
+		utils.Error(c, 409, "已存在同名的"+conflictType+"变量，不允许跨类型重复")
 		return
 	}
 

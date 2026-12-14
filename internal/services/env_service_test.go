@@ -212,3 +212,75 @@ func TestEnvService_UpsertSecretByName_UserScope(t *testing.T) {
 		t.Fatalf("user-2 不应看到 user-1 的机密: created=%v, err=%v", wasCreated, err)
 	}
 }
+
+func TestFormatEnvVars_EmptyDuplicateDoesNotCreateLeadingAmpersand(t *testing.T) {
+	os.Setenv("BAIHU_SECRET_KEY", "12345678901234567890123456789012")
+	utils.InitSecretKey()
+
+	es := NewEnvService()
+	boolPtr := func(b bool) *bool { return &b }
+
+	testCases := []struct {
+		name     string
+		envs     []models.EnvironmentVariable
+		expected []string
+	}{
+		{
+			name: "空机密排在非空普通变量前不应产生前导&",
+			envs: []models.EnvironmentVariable{
+				{Name: "MY_JSON_SECRET", Value: "", Type: constant.EnvTypeSecret, Enabled: boolPtr(true)},
+				{Name: "MY_JSON_SECRET", Value: `[{"account":"user"}]`, Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+			},
+			expected: []string{`MY_JSON_SECRET=[{"account":"user"}]`},
+		},
+		{
+			name: "非空普通变量后跟空值不应产生尾部&",
+			envs: []models.EnvironmentVariable{
+				{Name: "MY_TOKEN", Value: "abc", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+				{Name: "MY_TOKEN", Value: "", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+			},
+			expected: []string{"MY_TOKEN=abc"},
+		},
+		{
+			name: "多个非空同名变量依然使用&拼接",
+			envs: []models.EnvironmentVariable{
+				{Name: "MULTI_CK", Value: "", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+				{Name: "MULTI_CK", Value: "ck1", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+				{Name: "MULTI_CK", Value: "ck2", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+			},
+			expected: []string{"MULTI_CK=ck1&ck2"},
+		},
+		{
+			name: "全部为空值时保留空值输出",
+			envs: []models.EnvironmentVariable{
+				{Name: "EMPTY_VAR", Value: "", Type: constant.EnvTypeNormal, Enabled: boolPtr(true)},
+				{Name: "EMPTY_VAR", Value: "", Type: constant.EnvTypeSecret, Enabled: boolPtr(true)},
+			},
+			expected: []string{"EMPTY_VAR="},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vars, _ := es.formatEnvVarsAndSecrets(tc.envs)
+			if !reflect.DeepEqual(vars, tc.expected) {
+				t.Fatalf("got %v, want %v", vars, tc.expected)
+			}
+		})
+	}
+}
+
+func TestEnvService_HasCrossTypeConflict(t *testing.T) {
+	es := setupUpsertSecretTestDB(t)
+
+	sec := es.CreateEnvVar("SHARED_KEY", "secret-val", "", constant.EnvTypeSecret, true, true, "user-1")
+	if !es.HasCrossTypeConflict("SHARED_KEY", constant.EnvTypeNormal, "") {
+		t.Fatalf("expected cross-type conflict for normal vs existing secret")
+	}
+	if es.HasCrossTypeConflict("SHARED_KEY", constant.EnvTypeSecret, "") {
+		t.Fatalf("did not expect conflict for same type (secret)")
+	}
+	if es.HasCrossTypeConflict("SHARED_KEY", constant.EnvTypeNormal, sec.ID) {
+		t.Fatalf("did not expect conflict when excluding self id")
+	}
+}

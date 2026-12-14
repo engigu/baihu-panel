@@ -292,12 +292,18 @@ func (es *EnvService) formatEnvVarsInternal(envs []models.EnvironmentVariable, i
 		}
 
 		if idx, ok := nameToIndex[env.Name]; ok {
-			mergedList[idx].values = append(mergedList[idx].values, value)
+			if value != "" {
+				mergedList[idx].values = append(mergedList[idx].values, value)
+			}
 		} else {
 			nameToIndex[env.Name] = len(mergedList)
+			var values []string
+			if value != "" {
+				values = []string{value}
+			}
 			mergedList = append(mergedList, mergedEnv{
 				name:   env.Name,
-				values: []string{value},
+				values: values,
 			})
 		}
 	}
@@ -444,6 +450,24 @@ func (es *EnvService) SetOrUpdateEnvVar(name, value, remark, envType string, hid
 	}
 	created := es.CreateEnvVarWithTags(name, value, remark, envType, hidden, enabled, userID, tags)
 	return created, true // true 表示是新建
+}
+
+// HasCrossTypeConflict 检查是否存在跨类型（normal 与 secret）的同名环境变量
+func (es *EnvService) HasCrossTypeConflict(name, envType, excludeID string) bool {
+	if strings.TrimSpace(name) == "" {
+		return false
+	}
+	if envType == "" {
+		envType = constant.EnvTypeNormal
+	}
+	var count int64
+	query := database.DB.Model(&models.EnvironmentVariable{}).
+		Where("name = ? AND type <> ?", name, envType)
+	if excludeID != "" {
+		query = query.Where("id <> ?", excludeID)
+	}
+	query.Count(&count)
+	return count > 0
 }
 
 func (es *EnvService) UpsertSecretByName(userID, name, value, remark, tags string, enabled bool) (*models.EnvironmentVariable, bool, error) {
