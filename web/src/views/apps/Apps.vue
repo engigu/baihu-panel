@@ -20,9 +20,7 @@ import {
   Maximize2,
   Minimize2,
   X,
-  ArrowRight,
-  Store,
-  ExternalLink
+  ArrowRight
 } from 'lucide-vue-next'
 import { api, type ApplyAppPayload } from '@/api'
 import { toast } from 'vue-sonner'
@@ -253,29 +251,6 @@ async function handleApply() {
       <span>当前系统开启演示模式，禁止安装或部署应用。</span>
     </div>
 
-    <!-- 商店独立指引说明 -->
-    <div class="rounded-xl border border-border/60 bg-muted/25 p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-      <div class="flex items-start gap-2.5 min-w-0">
-        <Store class="w-4 h-4 text-primary shrink-0 mt-0.5" />
-        <div class="space-y-0.5 min-w-0">
-          <div class="font-medium text-foreground">面板不再集成应用商店</div>
-          <p class="text-[11px] text-muted-foreground leading-relaxed">
-            应用商店已迁移至独立站点，本页仅保留 Apply 安装能力。可在商店复制 <code class="font-mono text-foreground/80">app.yaml</code> 链接，或配置面板地址后一键跳转安装。
-          </p>
-        </div>
-      </div>
-
-      <a
-        href="https://engigu.github.io/baihu-appstore/"
-        target="_blank"
-        rel="noreferrer"
-        class="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium shrink-0 transition-colors self-start sm:self-center"
-      >
-        <span>前往应用商店</span>
-        <ExternalLink class="w-3.5 h-3.5 text-muted-foreground" />
-      </a>
-    </div>
-
     <!-- 主安装卡片 -->
     <div class="rounded-xl border border-border/70 bg-card p-3.5 sm:p-6 space-y-4 sm:space-y-5 shadow-xs">
       <Tabs v-model="activeTab" class="w-full">
@@ -305,7 +280,14 @@ async function handleApply() {
           @keydown.enter.prevent="handleApply"
         />
         <p class="text-[11px] text-muted-foreground">
-          支持 GitHub Raw 直链、CDN 地址或服务端本地文件路径。
+          支持 GitHub Raw 直链、CDN 地址或服务端本地文件路径；原有商店应用清单可前往
+          <a
+            href="https://engigu.github.io/baihu-appstore/"
+            target="_blank"
+            rel="noreferrer"
+            class="underline underline-offset-2 hover:text-foreground transition-colors"
+          >baihu-appstore</a>
+          查找或参考。
         </p>
       </div>
 
