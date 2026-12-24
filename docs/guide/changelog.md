@@ -6,6 +6,16 @@ outline: 2
 
 本页面记录了baihu-panel的主要版本更新历史。
 
+## 2026.12.24 (v1.8.1)
+### 通知渠道 SSRF 与演示模式安全加固及前端依赖漏洞修复
+- **通知渠道 SSRF 防护与响应体脱敏**：
+  - 在 `internal/sdk/message` 引入 `ValidateNotifyURL` 与 `NewSafeHTTPClient`，默认拦截非 `http`/`https` 协议、云元数据与链路本地地址、未指定地址、组播地址及恶意重定向，并支持通过 `BH_BLOCK_INTRANET_NOTIFY=true` 拦截环回与私有内网地址；
+  - 统一 `Gotify`、`Ntfy`、`PushMe`、`Bark`、`CustomWebhook`、`VoceChat` 的请求超时与 `64KB` 响应体上限，错误返回仅保留状态码与渠道业务错误码，不再回传远端响应体；
+  - 为通知渠道、绑定、过滤规则写操作及渠道测试接口补全 `DemoGuard` 演示模式拦截。
+- **前端与文档依赖安全升级**：
+  - 升级 `web` 端 `vite` 至 `^7.3.8`、`docs` 端 `vite` 至 `^6.4.6`，修复 `CVE-2026-140097`；
+  - 升级 `dompurify` 与 `terser` 修复安全漏洞告警。
+
 ## 2026.12.14 (v1.8.0)
 ### 应用声明式任务通知与条件推送、应用安装页解耦重构、语言安装时间排序及安全稳定性修复
 - **应用声明式任务通知与条件推送 ([#244](https://github.com/engigu/baihu-panel/issues/244))**：
