@@ -2,7 +2,7 @@ package message
 
 import (
 	"bytes"
-	"io"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -24,12 +24,14 @@ type CustomWebhook struct {
 	Body    string
 }
 
-var Client = &http.Client{
-	Timeout: 5 * time.Second,
-}
+var Client = NewSafeHTTPClient(5 * time.Second)
 
-func (cw *CustomWebhook) Request(url string, msg string, headers map[string]string) ([]byte, error) {
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer([]byte(msg)))
+func (cw *CustomWebhook) Request(rawURL string, msg string, headers map[string]string) ([]byte, error) {
+	if _, err := ValidateNotifyURL(rawURL); err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", rawURL, bytes.NewBuffer([]byte(msg)))
 	if err != nil {
 		return nil, err
 	}
@@ -43,16 +45,14 @@ func (cw *CustomWebhook) Request(url string, msg string, headers map[string]stri
 	if err != nil {
 		return nil, err
 	}
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
+	defer resp.Body.Close()
 
-		}
-	}(resp.Body)
-
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	return body, err
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("webhook response error (status %d)", resp.StatusCode)
+	}
+	return body, nil
 }

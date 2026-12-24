@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -38,12 +38,16 @@ func encodeRFC2047(text string) string {
 }
 
 func (n *Ntfy) Request(title, content string) ([]byte, error) {
-	if n.Url == "" {
-		n.Url = "https://ntfy.sh"
+	baseURL := strings.TrimRight(strings.TrimSpace(n.Url), "/")
+	if baseURL == "" {
+		baseURL = "https://ntfy.sh"
 	}
-	url := fmt.Sprintf("%s/%s", n.Url, n.Topic)
+	targetURL := fmt.Sprintf("%s/%s", baseURL, strings.TrimLeft(n.Topic, "/"))
+	if _, err := ValidateNotifyURL(targetURL); err != nil {
+		return nil, err
+	}
 
-	req, err := http.NewRequest("POST", url, bytes.NewBufferString(content))
+	req, err := http.NewRequest("POST", targetURL, bytes.NewBufferString(content))
 	if err != nil {
 		return nil, err
 	}
@@ -69,21 +73,21 @@ func (n *Ntfy) Request(title, content string) ([]byte, error) {
 		req.Header.Set("Authorization", "Basic "+encodedAuth)
 	}
 
-	// 显式超时：默认 http.Client 无超时，渠道端挂起会拖住同步推送调用方（调和锁窗口/CLI 子进程）
-	client := &http.Client{Timeout: 15 * time.Second}
+	// 显式超时与安全校验：避免默认 http.Client 无超时或 SSRF 风险
+	client := NewSafeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return body, fmt.Errorf("ntfy response error: %s", string(body))
+		return nil, fmt.Errorf("ntfy response error (status %d)", resp.StatusCode)
 	}
 
 	return body, nil

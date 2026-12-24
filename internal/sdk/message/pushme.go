@@ -2,8 +2,6 @@ package message
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
 )
@@ -28,9 +26,12 @@ type PushMe struct {
 }
 
 func (p *PushMe) Request(title, content string) (string, error) {
-	apiURL := p.URL
+	apiURL := strings.TrimSpace(p.URL)
 	if apiURL == "" {
 		apiURL = "https://push.i-i.me/"
+	}
+	if _, err := ValidateNotifyURL(apiURL); err != nil {
+		return "", err
 	}
 
 	data := url.Values{}
@@ -44,13 +45,14 @@ func (p *PushMe) Request(title, content string) (string, error) {
 		data.Set("type", p.Type)
 	}
 
-	resp, err := http.Post(apiURL, "application/x-www-form-urlencoded", strings.NewReader(data.Encode()))
+	client := NewSafeHTTPClient(defaultNotifyTimeout)
+	resp, err := client.Post(apiURL, "application/x-www-form-urlencoded", strings.NewReader(data.Encode()))
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return "", err
 	}
@@ -59,5 +61,5 @@ func (p *PushMe) Request(title, content string) (string, error) {
 		return string(body), nil
 	}
 
-	return string(body), fmt.Errorf("PushMe response error: %s", string(body))
+	return "", fmt.Errorf("PushMe response error (status %d)", resp.StatusCode)
 }

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -106,6 +105,9 @@ func (b *Bark) Request(title, content string, options map[string]any) ([]byte, e
 	if strings.HasPrefix(b.PushKey, "http") {
 		apiURL = b.PushKey
 	}
+	if _, err := ValidateNotifyURL(apiURL); err != nil {
+		return nil, err
+	}
 
 	var postData interface{}
 	if b.CipherEnable == "true" {
@@ -143,7 +145,7 @@ func (b *Bark) Request(title, content string, options map[string]any) ([]byte, e
 		return nil, err
 	}
 
-	// 使用带超时的客户端
+	// 使用带超时的安全客户端
 	client := b.getHTTPClient()
 	resp, err := client.Post(apiURL, "application/json;charset=utf-8", bytes.NewBuffer(jsonData))
 	if err != nil {
@@ -151,7 +153,7 @@ func (b *Bark) Request(title, content string, options map[string]any) ([]byte, e
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -163,11 +165,11 @@ func (b *Bark) Request(title, content string, options map[string]any) ([]byte, e
 		if resp.StatusCode == 200 {
 			return body, nil
 		}
-		return body, err
+		return nil, fmt.Errorf("bark response error (status %d): invalid json", resp.StatusCode)
 	}
 
 	if r.Code != 200 && resp.StatusCode != 200 {
-		return body, fmt.Errorf("bark response error: %s", string(body))
+		return nil, fmt.Errorf("bark response error (status %d, code %d)", resp.StatusCode, r.Code)
 	}
 	return body, nil
 }
@@ -248,11 +250,9 @@ func aesECBEncrypt(block cipher.Block, src []byte) ([]byte, error) {
 	return dst, nil
 }
 
-// getHTTPClient 获取 HTTP 客户端（含超时和代理）
+// getHTTPClient 获取 HTTP 客户端（含超时、SSRF 校验和可选代理）
 func (b *Bark) getHTTPClient() *http.Client {
-	client := &http.Client{
-		Timeout: 20 * time.Second,
-	}
+	client := NewSafeHTTPClient(20 * time.Second)
 
 	if b.ProxyURL != "" {
 		proxyURL, err := url.Parse(b.ProxyURL)
@@ -264,7 +264,7 @@ func (b *Bark) getHTTPClient() *http.Client {
 						DialContext: dialer.DialContext,
 					}
 				}
-			} else {
+			} else if proxyURL.Scheme == "http" || proxyURL.Scheme == "https" {
 				client.Transport = &http.Transport{
 					Proxy: http.ProxyURL(proxyURL),
 				}

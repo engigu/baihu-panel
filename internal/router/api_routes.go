@@ -305,16 +305,16 @@ func registerNotificationRoutes(g *gin.RouterGroup, c *Controllers) {
 	{
 		notify.GET("/types", c.Notification.GetChannelTypes)
 		notify.GET("/channels", c.Notification.GetChannels)
-		notify.POST("/channels", c.Notification.SaveChannel)
-		notify.DELETE("/channels/:id", c.Notification.DeleteChannel)
-		notify.POST("/channels/test", c.Notification.TestChannel)
+		notify.POST("/channels", middleware.DemoGuard("演示模式下禁止修改通知渠道"), c.Notification.SaveChannel)
+		notify.DELETE("/channels/:id", middleware.DemoGuard("演示模式下禁止删除通知渠道"), c.Notification.DeleteChannel)
+		notify.POST("/channels/test", middleware.DemoGuard("演示模式下禁止测试通知渠道"), c.Notification.TestChannel)
 		notify.GET("/bindings", c.Notification.GetBindings)
-		notify.POST("/bindings", c.Notification.SaveBinding)
-		notify.POST("/bindings/batch", c.Notification.BatchSaveBindings)
-		notify.DELETE("/bindings/:id", c.Notification.DeleteBinding)
+		notify.POST("/bindings", middleware.DemoGuard("演示模式下禁止修改通知绑定"), c.Notification.SaveBinding)
+		notify.POST("/bindings/batch", middleware.DemoGuard("演示模式下禁止修改通知绑定"), c.Notification.BatchSaveBindings)
+		notify.DELETE("/bindings/:id", middleware.DemoGuard("演示模式下禁止删除通知绑定"), c.Notification.DeleteBinding)
 		notify.GET("/filters", c.Notification.GetFilters)
-		notify.POST("/filters", c.Notification.SaveFilter)
-		notify.DELETE("/filters/:id", c.Notification.DeleteFilter)
+		notify.POST("/filters", middleware.DemoGuard("演示模式下禁止修改通知过滤规则"), c.Notification.SaveFilter)
+		notify.DELETE("/filters/:id", middleware.DemoGuard("演示模式下禁止删除通知过滤规则"), c.Notification.DeleteFilter)
 	}
 }
 

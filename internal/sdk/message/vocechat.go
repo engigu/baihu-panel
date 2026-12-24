@@ -3,7 +3,6 @@ package message
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -39,7 +38,10 @@ func (v *VoceChat) Request(title, content string) ([]byte, error) {
 		endpoint = "send_to_group"
 	}
 
-	url := fmt.Sprintf("%s/api/bot/%s/%s", server, endpoint, v.TargetID)
+	targetURL := fmt.Sprintf("%s/api/bot/%s/%s", server, endpoint, v.TargetID)
+	if _, err := ValidateNotifyURL(targetURL); err != nil {
+		return nil, err
+	}
 
 	// Use text/plain for now as requested
 	body := content
@@ -47,7 +49,7 @@ func (v *VoceChat) Request(title, content string) ([]byte, error) {
 		body = fmt.Sprintf("%s\n\n%s", title, content)
 	}
 
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer([]byte(body)))
+	req, err := http.NewRequest("POST", targetURL, bytes.NewBuffer([]byte(body)))
 	if err != nil {
 		return nil, err
 	}
@@ -55,21 +57,21 @@ func (v *VoceChat) Request(title, content string) ([]byte, error) {
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("x-api-key", v.APIKey)
 
-	// 显式超时：默认 http.Client 无超时，渠道端挂起会拖住同步推送调用方（调和锁窗口/CLI 子进程）
-	client := &http.Client{Timeout: 15 * time.Second}
+	// 显式超时与安全校验
+	client := NewSafeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return respBody, fmt.Errorf("vocechat response error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("vocechat response error (status %d)", resp.StatusCode)
 	}
 
 	return respBody, nil

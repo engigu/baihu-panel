@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
+	"strings"
 )
 
 // Copyright (c) 2026 engigu (Baihu Panel). All rights reserved.
@@ -35,7 +33,8 @@ type Gotify struct {
 
 func (g *Gotify) Request(title, content string) ([]byte, error) {
 	// Construct the URL with token
-	u, err := url.Parse(fmt.Sprintf("%s/message", g.Url))
+	baseURL := strings.TrimRight(strings.TrimSpace(g.Url), "/")
+	u, err := ValidateNotifyURL(fmt.Sprintf("%s/message", baseURL))
 	if err != nil {
 		return nil, err
 	}
@@ -54,25 +53,30 @@ func (g *Gotify) Request(title, content string) ([]byte, error) {
 		return nil, err
 	}
 
-	resp, err := http.Post(u.String(), "application/json", bytes.NewBuffer(jsonData))
+	client := NewSafeHTTPClient(defaultNotifyTimeout)
+	resp, err := client.Post(u.String(), "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("gotify response error (status %d)", resp.StatusCode)
 	}
 
 	var r gotifyResponse
 	err = json.Unmarshal(body, &r)
 	if err != nil {
-		return body, err
+		return nil, fmt.Errorf("gotify response error (status %d): invalid json", resp.StatusCode)
 	}
 
 	if r.Id == 0 {
-		return body, fmt.Errorf("gotify response error: %s", string(body))
+		return nil, fmt.Errorf("gotify response error (status %d, code %d)", resp.StatusCode, r.ErrorCode)
 	}
 
 	return body, nil
