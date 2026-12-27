@@ -18,21 +18,51 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// verifyOriginCSRF 对非安全 HTTP 方法校验 Origin/Referer
+func verifyOriginCSRF(c *gin.Context) bool {
+	if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodOptions || c.Request.Method == http.MethodHead {
+		return true
+	}
+	origin := c.GetHeader("Origin")
+	if origin == "" {
+		origin = c.GetHeader("Referer")
+	}
+	if origin != "" && !utils.CheckWSOrigin(c.Request) {
+		return false
+	}
+	return true
+}
+
+// authenticateCookieUser 校验主面板会话 Cookie 并返回对应的有效用户
+func authenticateCookieUser(c *gin.Context) (*models.User, string) {
+	token, err := c.Cookie(constant.CookieName)
+	if err != nil || token == "" {
+		return nil, "请先登录"
+	}
+
+	userID, username, tokenVersion, err := utils.ParseToken(token, constant.Secret)
+	if err != nil {
+		return nil, "登录已过期，请重新登录"
+	}
+
+	var user models.User
+	res := database.DB.Where("username = ?", username).Limit(1).Find(&user)
+	if res.Error != nil || res.RowsAffected == 0 || user.ID != userID || user.TokenVersion != tokenVersion {
+		ClearAuthCookie(c)
+		return nil, "会话失效，请重新登录"
+	}
+
+	return &user, ""
+}
+
 // AuthRequired 认证中间件
 func AuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 基础的 CSRF 防护：校验 Origin/Referer (针对非 GET 请求)
-		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodOptions && c.Request.Method != http.MethodHead {
-			origin := c.GetHeader("Origin")
-			if origin == "" {
-				origin = c.GetHeader("Referer")
-			}
-			// 如果有 Origin 且不匹配则拒绝（实际部署时应配置允许的 Origin）
-			if origin != "" && !utils.CheckWSOrigin(c.Request) {
-				utils.Forbidden(c, "CSRF 校验失败: 非法的请求来源")
-				c.Abort()
-				return
-			}
+		if !verifyOriginCSRF(c) {
+			utils.Forbidden(c, "CSRF 校验失败: 非法的请求来源")
+			c.Abort()
+			return
 		}
 
 		// 检查是否携带互联 Token（支持跨面板远程全接口调用）
@@ -76,27 +106,9 @@ func AuthRequired() gin.HandlerFunc {
 			}
 		}
 
-		token, err := c.Cookie(constant.CookieName)
-		if err != nil || token == "" {
-			utils.Unauthorized(c, "请先登录")
-			c.Abort()
-			return
-		}
-
-		// 验证 token
-		userID, username, tokenVersion, err := utils.ParseToken(token, constant.Secret)
-		if err != nil {
-			utils.Unauthorized(c, "登录已过期，请重新登录")
-			c.Abort()
-			return
-		}
-
-		// 安全增强：校验数据库中该用户的 ID 是否与 Token 一致，并验证 TokenVersion
-		var user models.User
-		res := database.DB.Where("username = ?", username).Limit(1).Find(&user)
-		if res.Error != nil || res.RowsAffected == 0 || user.ID != userID || user.TokenVersion != tokenVersion {
-			utils.Unauthorized(c, "会话失效，请重新登录")
-			ClearAuthCookie(c)
+		user, errMsg := authenticateCookieUser(c)
+		if user == nil {
+			utils.Unauthorized(c, errMsg)
 			c.Abort()
 			return
 		}

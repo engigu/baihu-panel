@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -25,17 +27,96 @@ type ProviderCache struct {
 
 var globalCache = &ProviderCache{}
 
+// validateSSOURL 校验 SSO 端点 URL，允许内网自建 IdP，但拦截非 http/https 协议与云元数据/链路本地地址
+func validateSSOURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("无效的地址: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("不支持的协议: %s", u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("主机名不能为空")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if err := checkSSOIP(ip); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkSSOIP(ip net.IP) error {
+	if ip == nil {
+		return fmt.Errorf("无效的 IP 地址")
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsUnspecified() || (len(ip) == net.IPv4len && ip[0] == 0) {
+		return fmt.Errorf("禁止访问未指定地址")
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || strings.EqualFold(ip.String(), "fd00:ec2::254") {
+		return fmt.Errorf("禁止访问链路本地或云元数据地址")
+	}
+	if ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return fmt.Errorf("禁止访问组播地址")
+	}
+	return nil
+}
+
 // NewSSOHTTPClient 创建统一的 SSO HTTP 客户端（支持私有自签名证书与内网代理环境）
 func NewSSOHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	tr := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true, // 兼容自建与私有部署环境的自签名证书与内网 IP
 		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if err := checkSSOIP(ip); err != nil {
+					return nil, err
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("无法解析主机地址: %s", host)
+			}
+			for _, entry := range ips {
+				if err := checkSSOIP(entry.IP); err != nil {
+					return nil, err
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
 	}
 	return &http.Client{
 		Transport: tr,
 		Timeout:   15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			if err := validateSSOURL(req.URL.String()); err != nil {
+				return fmt.Errorf("重定向地址被拦截: %w", err)
+			}
+			return nil
+		},
 	}
 }
 
@@ -147,10 +228,13 @@ func TestConnection(ctx context.Context, req TestRequest) (*TestResult, error) {
 			"令牌端点": req.TokenURL,
 			"用户信息": req.UserinfoURL,
 		}
-		for name, url := range endpoints {
-			u := strings.TrimSpace(url)
+		for name, rawURL := range endpoints {
+			u := strings.TrimSpace(rawURL)
 			if u == "" {
 				return nil, fmt.Errorf("%s 不能为空", name)
+			}
+			if err := validateSSOURL(u); err != nil {
+				return nil, fmt.Errorf("%s 地址非法: %w", name, err)
 			}
 			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			reqObj, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
@@ -175,6 +259,9 @@ func TestConnection(ctx context.Context, req TestRequest) (*TestResult, error) {
 	issuer := NormalizeIssuer(req.Issuer)
 	if issuer == "" {
 		return nil, fmt.Errorf("Issuer（发现文档地址）不能为空")
+	}
+	if err := validateSSOURL(issuer); err != nil {
+		return nil, fmt.Errorf("Issuer 地址非法: %w", err)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

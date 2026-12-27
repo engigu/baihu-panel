@@ -30,7 +30,6 @@ func initPublicAPIRoutes(api *gin.RouterGroup, c *Controllers) {
 	{
 		authOidc.GET("/login", middleware.DemoGuard("演示模式下禁止使用单点登录"), c.Auth.OidcLogin)
 		authOidc.GET("/callback", middleware.DemoGuard("演示模式下禁止使用单点登录"), c.Auth.OidcCallback)
-		authOidc.POST("/test", middleware.DemoGuard("演示模式下禁止测试"), c.Auth.OidcTest)
 	}
 
 	// 通用 OAuth 2.0 单点登录（浏览器重定向流程，支持多身份源并行）
@@ -38,7 +37,6 @@ func initPublicAPIRoutes(api *gin.RouterGroup, c *Controllers) {
 	{
 		authOAuth2.GET("/login", middleware.DemoGuard("演示模式下禁止使用单点登录"), c.Auth.OAuth2Login)
 		authOAuth2.GET("/callback", middleware.DemoGuard("演示模式下禁止使用单点登录"), c.Auth.OAuth2Callback)
-		authOAuth2.POST("/test", middleware.DemoGuard("演示模式下禁止测试"), c.Auth.OAuth2Test)
 	}
 
 	// 公开的站点元数据与 SSO 状态（无需认证，Public 控制器统一托管）
@@ -89,6 +87,8 @@ func initAuthorizedAPIRoutes(api *gin.RouterGroup, c *Controllers) {
 		adminOnly := authorized.Group("")
 		adminOnly.Use(middleware.AdminRequired())
 		{
+			adminOnly.POST("/auth/oidc/test", middleware.DemoGuard("演示模式下禁止测试"), c.Auth.OidcTest)
+			adminOnly.POST("/auth/oauth2/test", middleware.DemoGuard("演示模式下禁止测试"), c.Auth.OAuth2Test)
 			registerDashboardRoutes(adminOnly, c)
 			registerTaskRoutes(adminOnly, c)
 			registerEnvRoutes(adminOnly, c)

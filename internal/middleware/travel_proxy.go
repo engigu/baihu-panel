@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/engigu/baihu-panel/internal/models"
 	"github.com/engigu/baihu-panel/internal/services"
 	"github.com/engigu/baihu-panel/internal/tunnel"
+	"github.com/engigu/baihu-panel/internal/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -35,7 +37,30 @@ func TravelProxyMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// 3. 查询数据库中节点信息
+		// 3. 代理前必须校验主面板管理员会话与 CSRF 来源
+		if !verifyOriginCSRF(c) {
+			utils.Forbidden(c, "CSRF 校验失败: 非法的请求来源")
+			c.Abort()
+			return
+		}
+
+		user, errMsg := authenticateCookieUser(c)
+		if user == nil || user.Role != constant.AdminRole {
+			c.SetCookie(constant.CookieActiveInterconnectNodeID, "", -1, "/", "", false, false)
+			if strings.Contains(path, "/api/") || strings.Contains(path, "/open2api/") {
+				if user == nil {
+					utils.Unauthorized(c, errMsg)
+				} else {
+					utils.Forbidden(c, "需要管理员权限")
+				}
+				c.Abort()
+				return
+			}
+			c.Next()
+			return
+		}
+
+		// 4. 查询数据库中节点信息
 		var node models.InterconnectNode
 		if err := database.DB.Where("id = ?", nodeID).First(&node).Error; err != nil {
 			// 节点不存在，说明 Cookie 无效，清除并放行
@@ -46,7 +71,10 @@ func TravelProxyMiddleware() gin.HandlerFunc {
 
 		// 4. 准备代理的路径（若主节点配置了 URLPrefix，需要剥离）
 		cfg := services.GetConfig()
-		urlPrefix := strings.TrimSuffix(cfg.Server.URLPrefix, "/")
+		urlPrefix := ""
+		if cfg != nil {
+			urlPrefix = strings.TrimSuffix(cfg.Server.URLPrefix, "/")
+		}
 		targetPath := path
 		if urlPrefix != "" {
 			targetPath = strings.TrimPrefix(targetPath, urlPrefix)
@@ -77,6 +105,12 @@ func TravelProxyMiddleware() gin.HandlerFunc {
 		}
 
 		// 走普通 HTTP 直连代理
+		parsedNodeURL, err := url.Parse(strings.TrimSpace(node.URL))
+		if err != nil || (parsedNodeURL.Scheme != "http" && parsedNodeURL.Scheme != "https") || parsedNodeURL.Host == "" {
+			c.JSON(500, gin.H{"code": 500, "msg": "目标子节点地址无效"})
+			c.Abort()
+			return
+		}
 		targetURL := strings.TrimRight(node.URL, "/") + targetPath
 		if c.Request.URL.RawQuery != "" {
 			targetURL += "?" + c.Request.URL.RawQuery
