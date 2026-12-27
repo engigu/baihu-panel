@@ -6,6 +6,15 @@ outline: 2
 
 本页面记录了baihu-panel的主要版本更新历史。
 
+## 2026.12.27 (v1.8.2)
+### 节点穿越代理权限加固与 SSO 测试接口权限收窄
+- **加固节点穿越代理认证与 CSRF 校验**：
+  - `TravelProxyMiddleware` 在查询子节点与代理转发前强制校验主面板管理员会话（`TokenVersion`、`admin` 角色）及非安全方法 `Origin`/`Referer` 来源，未授权或会话失效时自动清除 `active_interconnect_node_id` 并拒绝代理；
+  - 补充配置判空保护并校验直连节点地址协议为 `http`/`https`。
+- **收窄 OIDC / OAuth 2.0 连通性测试接口权限**：
+  - 将 `POST /api/v1/auth/oidc/test` 与 `POST /api/v1/auth/oauth2/test` 移入 `adminOnly` 管理员路由组，并为 SSO 测试客户端补全协议、云元数据地址及重定向拦截校验。
+- **致谢**：感谢 Liam Giannini (`@Liam-G`, webcracy.ch) 报告上述安全问题。
+
 ## 2026.12.24 (v1.8.1)
 ### 通知渠道 SSRF 与演示模式安全加固及前端依赖漏洞修复
 - **通知渠道 SSRF 防护与响应体脱敏**：

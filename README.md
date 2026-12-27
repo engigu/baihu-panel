@@ -18,13 +18,15 @@
 ## 更新日志
 
 > [!NOTE]
-> **最新版本**：[v1.8.1](https://github.com/engigu/baihu-panel/releases/tag/v1.8.1) (2026.12.24)
+> **最新版本**：[v1.8.2](https://github.com/engigu/baihu-panel/releases/tag/v1.8.2) (2026.12.27)
 
-* **通知渠道 SSRF 与演示模式安全加固**：拦截云元数据/链路本地/非 HTTP 协议与重定向绕过（支持 `BH_BLOCK_INTRANET_NOTIFY=true` 禁用内网推送），统一渠道超时与 `64KB` 响应上限并脱敏错误响应体，为通知测试与配置写接口补全 `DemoGuard`。
-* **前端与文档依赖安全升级**：升级 `vite` 至 `^7.3.8` / `^6.4.6` 修复 `CVE-2026-140097`，同步升级 `dompurify` 与 `terser`。
+* **节点穿越代理权限加固**：`TravelProxyMiddleware` 代理前强制校验主面板管理员会话、`TokenVersion` 与 `Origin`/`Referer` CSRF 来源，防止未认证访问子节点。
+* **SSO 连通性测试接口权限收窄**：将 `POST /api/v1/auth/oidc/test` 与 `/api/v1/auth/oauth2/test` 移入管理员路由组，并补全云元数据地址及重定向拦截校验（感谢 `Liam Giannini (@Liam-G), webcracy.ch` 披露）。
 
 <details>
 <summary><b>点击展开查看近期历史版本日志</b></summary>
+
+- **2026.12.24 (v1.8.1)** - 通知渠道 SSRF 与演示模式安全加固、前端与文档 `vite` 依赖漏洞修复（`CVE-2026-140097`）。
 
 - **2026.12.14 (v1.8.0)** - 应用声明式任务通知与条件推送 (#244)、应用安装页解耦重构、语言安装时间排序 (#243)、退出登录吊销旧 JWT (#241)、仓库删除防误删 (#250) 及环境变量冲突修复 (#239)。
 

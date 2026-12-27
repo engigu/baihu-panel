@@ -1,15 +1,15 @@
-# 更新日志 (v1.8.1)
+# 更新日志 (v1.8.2)
 
-### 2026.12.24 - 通知渠道 SSRF 与演示模式安全加固及前端依赖漏洞修复
+### 2026.12.27 - 节点穿越代理权限加固与 SSO 测试接口权限收窄
 
-🔒 **安全与依赖修复**
-* **通知渠道 SSRF 防护与响应体脱敏**：
-  - 在 `internal/sdk/message` 统一引入 `ValidateNotifyURL` 与 `NewSafeHTTPClient`，默认拦截非 `http`/`https` 协议、链路本地与云元数据地址（`169.254.0.0/16`、`fe80::/10`、`fd00:ec2::254`）、未指定地址、组播地址及恶意重定向，并支持通过 `BH_BLOCK_INTRANET_NOTIFY=true` 进一步拦截环回与私有内网网段；
-  - 统一 `Gotify`、`Ntfy`、`PushMe`、`Bark`、`CustomWebhook`、`VoceChat` 的请求超时与 `64KB` 响应体读取上限，错误返回仅保留 HTTP 状态码与渠道业务错误码，不再回传远端响应体正文；
-  - 为 `/notify/channels`、`/notify/channels/test`、`/notify/bindings`、`/notify/filters` 写操作及测试接口补全 `DemoGuard` 演示模式拦截。
-* **前端与文档依赖安全升级**：
-  - 升级 `web` 端 `vite` 至 `^7.3.8`、`docs` 端 `vite` 至 `^6.4.6`，修复 `CVE-2026-140097` 远程代码执行漏洞（Dependabot #131、#133）；
-  - 升级 `dompurify` 与 `terser` 修复安全漏洞告警。
+🔒 **安全修复**
+* **加固节点穿越代理认证与 CSRF 校验**：
+  - 在 `TravelProxyMiddleware` 代理转发或查询子节点前，强制校验主面板管理员登录会话（`JWT` 签名、库表 `user.ID` / `TokenVersion`、`admin` 角色）及非安全请求的 `Origin`/`Referer` 来源；未登录、会话失效或非管理员携带 `active_interconnect_node_id` 时清除 Cookie 并拒绝转发；
+  - 补充配置判空保护并校验直连节点协议仅允许 `http` / `https`。
+* **收窄 OIDC / OAuth 2.0 连通性测试接口权限**：
+  - 将 `POST /api/v1/auth/oidc/test` 与 `POST /api/v1/auth/oauth2/test` 移入 `adminOnly` 管理员路由组（受 `AuthRequired`、`AdminRequired` 与 `DemoGuard` 保护）；
+  - 为 `NewSSOHTTPClient` 与 `TestConnection` 补全 URL 协议、云元数据/链路本地地址及重定向拦截校验。
+* **致谢**：感谢安全研究员 Liam Giannini (`@Liam-G`, webcracy.ch) 对上述安全问题的发现与负责任披露。
 
 ---
 
@@ -64,7 +64,7 @@ chmod +x baihu-linux-amd64
 
 * **方式一：使用 GUI 安装包安装（推荐）**
 
-  直接运行附件中的安装程序 `BaihuPanel-Setup-v1.8.1-windows-amd64.exe` 完成安装，程序将自动完成桌面快捷方式创建、开机自启配置与 `127.0.0.1 baihu.local` 域名绑定。安装完成后通过桌面图标或任务栏右下角托盘图标即可直接打开 `http://baihu.local:38052`。
+  直接运行附件中的安装程序 `BaihuPanel-Setup-v1.8.2-windows-amd64.exe` 完成安装，程序将自动完成桌面快捷方式创建、开机自启配置与 `127.0.0.1 baihu.local` 域名绑定。安装完成后通过桌面图标或任务栏右下角托盘图标即可直接打开 `http://baihu.local:38052`。
 
 * **方式二：二进制单文件运行（免安装/便携版）**
 
