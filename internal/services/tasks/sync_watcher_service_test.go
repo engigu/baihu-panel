@@ -101,6 +101,34 @@ func TestSyncWatcherService_RegisterAndDispatch(t *testing.T) {
 	}
 }
 
+func TestSyncWatcherService_IgnoresChangesInsideIgnoredDir(t *testing.T) {
+	sub := &taskSubscription{
+		TaskID:        "task-ignore",
+		DebounceDelay: time.Hour,
+		Prefixes:      []string{"apps/my-app"},
+		Matcher:       utils.CompileGitIgnore([]string{"logs/"}),
+	}
+	defer sub.Cancel()
+	svc := &SyncWatcherService{subscriptions: map[string]*taskSubscription{sub.TaskID: sub}}
+
+	pending := func() bool {
+		sub.Mu.Lock()
+		defer sub.Mu.Unlock()
+		return sub.Timer != nil
+	}
+
+	root := t.TempDir()
+	svc.dispatchFileEvent("apps/my-app/logs/run.txt", filepath.Join(root, "apps/my-app/logs/run.txt"))
+	if pending() {
+		t.Fatal("被忽略目录中的文件变动不应触发同步")
+	}
+
+	svc.dispatchFileEvent("apps/my-app/main.py", filepath.Join(root, "apps/my-app/main.py"))
+	if !pending() {
+		t.Fatal("未被忽略的文件变动应触发同步")
+	}
+}
+
 func TestSyncWatcher_MassiveFilesAndDirs_MemoryUsage(t *testing.T) {
 	tempDir := t.TempDir()
 

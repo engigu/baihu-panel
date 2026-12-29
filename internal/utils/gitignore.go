@@ -97,20 +97,26 @@ func patternToRegex(pattern string, rooted bool) *regexp.Regexp {
 	for i := 0; i < n; i++ {
 		c := chars[i]
 		if c == '*' {
-			if i+1 < n && chars[i+1] == '*' {
-				// **
+			start := i
+			for i+1 < n && chars[i+1] == '*' {
 				i++
-				if i+1 < n && chars[i+1] == '/' {
-					// **/
-					i++
-					sb.WriteString(`(?:^|.+/)`)
-				} else {
-					sb.WriteString(`.*`)
-				}
-			} else {
-				// 单个 *
-				sb.WriteString(`[^/]*`)
 			}
+			// 仅当 ** 独占一个路径段时才能跨目录匹配，否则等同于单个 *
+			isSegment := i-start == 1 && (start == 0 || chars[start-1] == '/') && (i+1 == n || chars[i+1] == '/')
+			switch {
+			case !isSegment:
+				sb.WriteString(`[^/]*`)
+			case i+1 < n:
+				// **/ 匹配零个或多个目录
+				i++
+				sb.WriteString(`(?:.+/)?`)
+			default:
+				sb.WriteString(`.*`)
+			}
+		} else if c == '[' && i+1 < n && chars[i+1] == '!' {
+			// [!a] 为 gitignore 的取反写法，对应正则的 [^a]，且不匹配路径分隔符
+			i++
+			sb.WriteString(`[^/`)
 		} else if c == '?' {
 			sb.WriteString(`[^/]`)
 		} else if c == '.' || c == '+' || c == '(' || c == ')' || c == '{' || c == '}' || c == '^' || c == '$' || c == '|' || c == '\\' {
@@ -130,6 +136,7 @@ func patternToRegex(pattern string, rooted bool) *regexp.Regexp {
 }
 
 // Match 检查给定的相对路径是否应该被忽略
+// 与 git 一致：上级目录被忽略时，其下所有内容都被忽略，且无法再用 ! 规则恢复
 func (m *GitIgnoreMatcher) Match(relPath string, isDir bool) bool {
 	if m == nil || len(m.rules) == 0 {
 		return false
@@ -143,6 +150,16 @@ func (m *GitIgnoreMatcher) Match(relPath string, isDir bool) bool {
 		return false
 	}
 
+	for i, c := range cleanPath {
+		if c == '/' && m.matchPath(cleanPath[:i], true) {
+			return true
+		}
+	}
+	return m.matchPath(cleanPath, isDir)
+}
+
+// matchPath 仅按路径自身匹配规则，不检查其上级目录
+func (m *GitIgnoreMatcher) matchPath(cleanPath string, isDir bool) bool {
 	matched := false
 	for _, rule := range m.rules {
 		if rule.OnlyDir && !isDir {
