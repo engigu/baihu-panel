@@ -30,16 +30,21 @@ type WxPusher struct {
 	VerifyPayType int      `json:"verifyPayType,omitempty"`
 }
 
-type wxPusherResponse struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-	Data []struct {
-		Uid       string `json:"uid"`
-		TopicId   int    `json:"topicId"`
-		MessageId int    `json:"messageId"`
-		Code      int    `json:"code"`
-		Status    string `json:"status"`
-	} `json:"data"`
+type wxPusherStatus struct {
+	Code    *int  `json:"code"`
+	Success *bool `json:"success"`
+}
+
+func (s wxPusherStatus) failureReason() string {
+	switch {
+	case s.Code == nil:
+		return "missing code"
+	case *s.Code != 1000:
+		return fmt.Sprintf("code: %d", *s.Code)
+	case s.Success != nil && !*s.Success:
+		return "success=false"
+	}
+	return ""
 }
 
 func (w *WxPusher) Send() (string, error) {
@@ -55,20 +60,46 @@ func (w *WxPusher) Send() (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	return parseWxPusherResponse(resp)
+}
 
-	respBody, err := io.ReadAll(resp.Body)
+func parseWxPusherResponse(resp *http.Response) (string, error) {
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("WxPusher HTTP %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", err
 	}
-
-	var res wxPusherResponse
-	if err := json.Unmarshal(respBody, &res); err != nil {
-		return string(respBody), err
+	var res struct {
+		wxPusherStatus
+		Data []wxPusherStatus `json:"data"`
+	}
+	// 错误会写入推送日志，不回显原始响应、UID 或服务端消息。
+	if err := json.Unmarshal(body, &res); err != nil {
+		return "", fmt.Errorf("WxPusher: invalid response")
+	}
+	if reason := res.failureReason(); reason != "" {
+		return "", fmt.Errorf("WxPusher: request not accepted (%s)", reason)
+	}
+	if len(res.Data) == 0 {
+		return "", fmt.Errorf("WxPusher: missing target results")
 	}
 
-	if res.Code == 1000 {
-		return string(respBody), nil
+	// 顶层成功只表示请求受理，UID 和主题仍可能分别失败。避免重发已受理的消息。
+	failed := 0
+	var first string
+	for i, target := range res.Data {
+		if reason := target.failureReason(); reason != "" {
+			if failed == 0 {
+				first = fmt.Sprintf("#%d, %s", i+1, reason)
+			}
+			failed++
+		}
 	}
-
-	return string(respBody), fmt.Errorf("WxPusher error: %s (code: %d)", res.Msg, res.Code)
+	if failed > 0 {
+		return "", fmt.Errorf("WxPusher: %d/%d targets not accepted (first: %s)", failed, len(res.Data), first)
+	}
+	return string(body), nil
 }
