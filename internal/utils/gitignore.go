@@ -102,7 +102,7 @@ func patternToRegex(pattern string, rooted bool) *regexp.Regexp {
 				i++
 			}
 			// 仅当 ** 独占一个路径段时才能跨目录匹配，否则等同于单个 *
-			isSegment := i > start && (start == 0 || chars[start-1] == '/') && (i+1 == n || chars[i+1] == '/')
+			isSegment := i-start == 1 && (start == 0 || chars[start-1] == '/') && (i+1 == n || chars[i+1] == '/')
 			switch {
 			case !isSegment:
 				sb.WriteString(`[^/]*`)
