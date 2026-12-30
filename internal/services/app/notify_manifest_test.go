@@ -43,6 +43,7 @@ tasks:
         regex: '(?m)^\[BHP_VAR\] should_notify=1$'
       title_template: 条件提醒
       content_template: '{{notice_text}}'
+      format: markdown
       variables:
         - notice_text
 `
@@ -52,6 +53,25 @@ tasks:
 		}
 		if m.Notifications == nil || len(m.Notifications.Slots) != 1 || len(m.Notifications.Rules) != 1 {
 			t.Fatalf("解析结果结构不完整: %+v", m.Notifications)
+		}
+		if m.Notifications.Rules[0].Format != "markdown" {
+			t.Fatalf("期望解析 format=markdown，实际: %q", m.Notifications.Rules[0].Format)
+		}
+	})
+
+	t.Run("InvalidFormat", func(t *testing.T) {
+		yml := baseYAML + `notifications:
+  slots:
+    - id: default
+  rules:
+    - id: r1
+      task_id: check
+      slot: default
+      events: [task_success]
+      format: rich-text
+`
+		if _, err := ParseManifestFromYAML([]byte(yml)); err == nil {
+			t.Fatalf("期望不支持的 format 在校验阶段失败")
 		}
 	})
 
@@ -159,6 +179,7 @@ notifications:
         regex: '(?m)^\[BHP_VAR\] should_notify=1$'
       title_template: 条件提醒
       content_template: '{{notice_text}}'
+      format: markdown
 `
 	m1, err := ParseManifestFromYAML([]byte(ymlV1))
 	if err != nil {
@@ -192,7 +213,7 @@ notifications:
 		t.Fatalf("应用托管绑定不符合预期: %+v", appBindings)
 	}
 	var extra models.BindingExtra
-	if err := json.Unmarshal([]byte(appBindings[0].Extra), &extra); err != nil || extra.SendWhen == nil || extra.TitleTemplate != "条件提醒" {
+	if err := json.Unmarshal([]byte(appBindings[0].Extra), &extra); err != nil || extra.SendWhen == nil || extra.TitleTemplate != "条件提醒" || extra.Format != "markdown" {
 		t.Fatalf("BindingExtra 持久化异常: %+v, err=%v", extra, err)
 	}
 

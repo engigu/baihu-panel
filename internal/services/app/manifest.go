@@ -410,6 +410,7 @@ type AppNotifyRule struct {
 	SendWhen        *models.NotifySendCondition `json:"send_when,omitempty" yaml:"send_when,omitempty"`
 	TitleTemplate   string                      `json:"title_template,omitempty" yaml:"title_template,omitempty"`
 	ContentTemplate string                      `json:"content_template,omitempty" yaml:"content_template,omitempty"`
+	Format          string                      `json:"format,omitempty" yaml:"format,omitempty"`
 	EnableLog       *bool                       `json:"enable_log,omitempty" yaml:"enable_log,omitempty"`
 	LogLimit        int                         `json:"log_limit,omitempty" yaml:"log_limit,omitempty"`
 	Variables       []string                    `json:"variables,omitempty" yaml:"variables,omitempty"`
@@ -642,6 +643,15 @@ func (m *AppManifest) validateNotifications(taskIDSet map[string]bool) error {
 			if !validEvents[evt] {
 				return fmt.Errorf("通知规则 '%s' 包含不支持的事件类型 '%s'", ruleID, evt)
 			}
+		}
+
+		rule.Format = strings.ToLower(strings.TrimSpace(rule.Format))
+		switch rule.Format {
+		case "":
+			rule.Format = "text"
+		case "text", "markdown", "html":
+		default:
+			return fmt.Errorf("通知规则 '%s' 的 format '%s' 不受支持 (支持 text、markdown、html)", ruleID, rule.Format)
 		}
 
 		if rule.SendWhen != nil {

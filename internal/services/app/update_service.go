@@ -379,8 +379,8 @@ func manifestSignature(m *AppManifest) string {
 			if r.SendWhen != nil {
 				sw = r.SendWhen.Field + ":" + r.SendWhen.Regex
 			}
-			ruleParts = append(ruleParts, fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s",
-				r.ID, r.TaskID, r.Slot, strings.Join(evts, "+"), sw, r.TitleTemplate, r.ContentTemplate))
+			ruleParts = append(ruleParts, fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s:%s",
+				r.ID, r.TaskID, r.Slot, strings.Join(evts, "+"), sw, r.Format, r.TitleTemplate, r.ContentTemplate))
 		}
 		sort.Strings(ruleParts)
 		b.WriteString("|notify_slots:" + strings.Join(slotParts, ","))
