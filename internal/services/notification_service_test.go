@@ -509,3 +509,166 @@ func TestHandleEvent_SendWhenAndRuleTemplate(t *testing.T) {
 		t.Fatalf("规则标题模板渲染结果不符合预期: %+v", sentTitles)
 	}
 }
+
+type capturedNotifyMessage struct {
+	selectedFormat string
+	content        string
+	message        messenger.Message
+}
+
+type notifyCaptureState struct {
+	mu       sync.Mutex
+	messages []capturedNotifyMessage
+	sent     chan struct{}
+}
+
+type notifyCaptureChannel struct {
+	*messenger.BaseChannel
+	state *notifyCaptureState
+}
+
+func (c *notifyCaptureChannel) Send(_ messenger.ChannelConfig, msg *messenger.Message) (*messenger.Result, error) {
+	format, content := c.FormatContent(msg)
+	c.state.mu.Lock()
+	c.state.messages = append(c.state.messages, capturedNotifyMessage{
+		selectedFormat: format,
+		content:        content,
+		message:        *msg,
+	})
+	c.state.mu.Unlock()
+	select {
+	case c.state.sent <- struct{}{}:
+	default:
+	}
+	return messenger.SuccessResult("ok"), nil
+}
+
+func registerNotifyCapture(channelType string, formats []string) *notifyCaptureState {
+	state := &notifyCaptureState{sent: make(chan struct{}, 4)}
+	messenger.RegisterChannel(channelType, func() messenger.Channel {
+		return &notifyCaptureChannel{
+			BaseChannel: messenger.NewBaseChannel(channelType, formats),
+			state:       state,
+		}
+	})
+	return state
+}
+
+func TestHandleEvent_PassesRuleFormatToChannel(t *testing.T) {
+	setupTestDB(t)
+
+	channelType := "test_capture_markdown_format"
+	state := registerNotifyCapture(channelType, []string{messenger.FormatTypeMarkdown, messenger.FormatTypeText})
+	enabled := true
+	database.DB.Create(&models.NotifyWay{
+		ID:      "way_format",
+		Name:    "格式捕获渠道",
+		Type:    channelType,
+		Config:  models.BigText(`{}`),
+		Enabled: &enabled,
+	})
+
+	content := "# 调仓摘要\n\n- **买入**基金一 1 份"
+	extraBytes, _ := json.Marshal(models.BindingExtra{
+		Format:          "markdown",
+		TitleTemplate:   "Markdown 通知",
+		ContentTemplate: content,
+	})
+	database.DB.Create(&models.NotifyBinding{
+		ID:     "b_format",
+		Type:   constant.BindingTypeTask,
+		Event:  constant.EventTaskSuccess,
+		WayID:  "way_format",
+		DataID: "t_format",
+		Source: "app",
+		AppID:  "app_format",
+		RuleID: "format-rule",
+		Extra:  models.BigText(extraBytes),
+	})
+
+	svc := NewNotificationService()
+	handler := svc.handleEvent(constant.BindingTypeTask)
+	handler(eventbus.Event{
+		Type: constant.EventTaskSuccess,
+		Payload: map[string]interface{}{
+			"task_id":   "t_format",
+			"task_name": "格式测试",
+			"output":    "done",
+		},
+	})
+
+	select {
+	case <-state.sent:
+	case <-time.After(time.Second):
+		t.Fatal("等待格式通知发送超时")
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.messages) != 1 {
+		t.Fatalf("期望发送 1 条通知，实际 %d 条", len(state.messages))
+	}
+	got := state.messages[0]
+	if got.selectedFormat != messenger.FormatTypeMarkdown {
+		t.Fatalf("期望支持 Markdown 的渠道选择 markdown，实际 %q", got.selectedFormat)
+	}
+	if got.content != content || got.message.Markdown != content {
+		t.Fatalf("Markdown 内容未正确透传: selected=%q markdown=%q", got.content, got.message.Markdown)
+	}
+	if got.message.Text != content {
+		t.Fatalf("纯文本回退内容未保留: %q", got.message.Text)
+	}
+}
+
+func TestSendToChannel_MarkdownFallsBackToText(t *testing.T) {
+	channelType := "test_capture_text_fallback"
+	state := registerNotifyCapture(channelType, []string{messenger.FormatTypeText})
+	svc := NewNotificationService()
+	content := "## 标题\n- 项目"
+
+	result := svc.SendToChannel(NotifyChannel{
+		ID:      "way_text",
+		Name:    "纯文本渠道",
+		Type:    channelType,
+		Enabled: true,
+		Config:  map[string]string{},
+	}, &NotifyMessage{
+		Title:   "标题",
+		Content: content,
+		Format:  "markdown",
+	})
+	if !result.Success {
+		t.Fatalf("发送失败: %s", result.Error)
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.messages) != 1 {
+		t.Fatalf("期望发送 1 条通知，实际 %d 条", len(state.messages))
+	}
+	got := state.messages[0]
+	if got.selectedFormat != messenger.FormatTypeText || got.content != content {
+		t.Fatalf("纯文本渠道回退异常: format=%q content=%q", got.selectedFormat, got.content)
+	}
+}
+
+func TestFeishuChannelSelectsMarkdownContent(t *testing.T) {
+	ch, err := messenger.GetChannel(messenger.ChannelFeishu)
+	if err != nil {
+		t.Fatalf("获取飞书渠道失败: %v", err)
+	}
+	formatter, ok := ch.(interface {
+		FormatContent(*messenger.Message) (string, string)
+	})
+	if !ok {
+		t.Fatal("飞书渠道未暴露 FormatContent")
+	}
+	content := "**今日调仓提醒**\n\n- **涉及计划**：长赢指数150计划"
+	format, selected := formatter.FormatContent(&messenger.Message{
+		Text:     content,
+		Markdown: content,
+	})
+	if format != messenger.FormatTypeMarkdown || selected != content {
+		t.Fatalf("飞书渠道未选择 Markdown: format=%q content=%q", format, selected)
+	}
+}

@@ -191,6 +191,7 @@ notifications:
         regex: '(?m)^\[BHP_VAR\] should_notify=1$'
       title_template: 条件提醒
       content_template: '{{notice_text}}'
+      format: markdown
       enable_log: false
       log_limit: 1000
       variables:
@@ -207,6 +208,7 @@ notifications:
 | `rules[].events` | 触发事件，支持 `task_success`、`task_failed`、`task_timeout`。 |
 | `rules[].send_when` | 可选发送条件。`field` 当前支持 `log`，`regex` 使用 Go RE2 正则对去除 ANSI 转义码后的任务日志进行匹配；未命中时跳过该规则，不影响同任务其他绑定。 |
 | `rules[].title_template` / `content_template` | 可选规则级标题与正文模板，支持引用 `[BHP_VAR]`、`[BHP_JSON]` 等提取的自定义变量及内置变量；标题自动拼接全局通知前缀。 |
+| `rules[].format` | 可选正文格式，支持 `text`、`markdown`、`html`，默认 `text`。飞书等支持 Markdown 的渠道会使用富文本卡片；不支持富文本的渠道自动回退为纯文本。 |
 | `rules[].enable_log` / `log_limit` | 是否附加运行日志及末尾截取字数（默认 `1000`）。 |
 
 #### 3. 隔离与生命周期行为

@@ -900,6 +900,7 @@ func (a *AppApplier) orchestrateNotifications(manifest *AppManifest, masterTaskI
 		extraObj := models.BindingExtra{
 			EnableLog:       enableLog,
 			LogLimit:        logLimit,
+			Format:          rule.Format,
 			SendWhen:        rule.SendWhen,
 			TitleTemplate:   rule.TitleTemplate,
 			ContentTemplate: rule.ContentTemplate,

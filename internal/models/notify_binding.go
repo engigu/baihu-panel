@@ -36,6 +36,7 @@ type CustomVarRule struct {
 type BindingExtra struct {
 	EnableLog       bool                 `json:"enable_log"`
 	LogLimit        int                  `json:"log_limit"` // 日志字数限制，默认 1000
+	Format          string               `json:"format,omitempty"`
 	CustomVars      []CustomVarRule      `json:"custom_vars,omitempty"`
 	SendWhen        *NotifySendCondition `json:"send_when,omitempty"`
 	TitleTemplate   string               `json:"title_template,omitempty"`

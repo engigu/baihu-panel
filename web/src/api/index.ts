@@ -694,6 +694,7 @@ export interface AppNotifyRuleSchema {
   send_when?: { field?: string; regex?: string }
   title_template?: string
   content_template?: string
+  format?: string
   enable_log?: boolean
   log_limit?: number
   variables?: string[]
@@ -1176,6 +1177,7 @@ export interface CustomVarRule {
 export interface BindingExtra {
   enable_log: boolean
   log_limit: number
+  format?: string
   custom_vars?: CustomVarRule[]
 }
 
